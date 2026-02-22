@@ -1,0 +1,22 @@
+{
+  "name": "polymarket-mm",
+  "version": "1.0.0",
+  "description": "Polymarket Market Making Bot - Steady 1-3% monthly returns via liquidity provision",
+  "main": "src/bot.js",
+  "scripts": {
+    "start": "node src/bot.js",
+    "test": "node src/bot.js --test"
+  },
+  "dependencies": {
+    "node-fetch": "^3.3.2",
+    "dotenv": "^16.4.5"
+  },
+  "keywords": [
+    "polymarket",
+    "market-making",
+    "trading-bot",
+    "defi"
+  ],
+  "author": "",
+  "license": "MIT"
+}
