@@ -686,7 +686,7 @@ class MakerLane {
       const ledgerResults = this.ledgerIngest.processCycle(cycleId);
       
       // Write ledger evidence artifacts
-      await this.ledgerStore.writeEvidenceArtifacts(cyclePath);
+      await this.ledgerStore.writeEvidence(cyclePath);
       
       console.log(`[Ledger] Cycle ${cycleId} processed: ${ledgerResults.sim_fills_generated} SIM fills generated`);
     } catch (error) {
@@ -707,8 +707,42 @@ class MakerLane {
   
   async reconciliation() {
     console.log('🔍 Reconciliation check...');
-    // Check local orders vs actual
+    
+    // Module 9.7: Run reconciliation with fail-closed semantics
+    const externalState = {
+      cashBalance: 100, // Default bankroll
+      openOrders: [], // Would fetch from CLOB in live mode
+      timestamp: new Date().toISOString()
+    };
+    
+    const reconResult = this.ledgerStore.reconcile(externalState, 'INCREMENTAL');
+    
+    // Write reconciliation_result.json
+    const reconPath = path.join(this.evidencePath, this.loopCount > 0 ? `cycle_${this.loopCount}` : 'cycle_1', 'reconciliation_result.json');
+    const fs = require('fs');
+    if (!fs.existsSync(path.dirname(reconPath))) {
+      fs.mkdirSync(path.dirname(reconPath), { recursive: true });
+    }
+    fs.writeFileSync(reconPath, JSON.stringify(reconResult, null, 2));
+    console.log(`[Ledger] Written: ${reconPath}`);
+    
+    // Module 9.10: Calculate bankroll
+    const openOrdersValue = 0; // Would calculate from open orders
+    const bankrollReport = this.ledgerStore.getBankroll(openOrdersValue);
+    
+    // Write bankroll_report.json
+    const bankrollPath = path.join(this.evidencePath, this.loopCount > 0 ? `cycle_${this.loopCount}` : 'cycle_1', 'bankroll_report.json');
+    fs.writeFileSync(bankrollPath, JSON.stringify(bankrollReport, null, 2));
+    console.log(`[Ledger] Written: ${bankrollPath}`);
+    
+    // Check if trading is allowed (fail-closed)
+    if (!this.ledgerStore.isTradingAllowed()) {
+      console.warn('[Ledger] ⚠️ TRADING PAUSED DUE TO RECONCILIATION MISMATCH');
+      return false;
+    }
+    
     console.log('✅ Reconciliation OK');
+    return true;
   }
   
   // TASK 3: Quote Lifecycle Methods

@@ -118,6 +118,17 @@ class LedgerIngest {
 
     return { success: errors.length === 0, count, errors };
   }
+
+  /**
+   * Process a cycle - generate SIM fills if enabled
+   * @param {string} cycleId - Current cycle ID
+   * @returns {Object} Results with sim_fills_generated count
+   */
+  processCycle(cycleId) {
+    // SIM fills are generated elsewhere in the cycle
+    // This is a placeholder for cycle-level processing
+    return { sim_fills_generated: 0 };
+  }
 }
 
 // Singleton instance

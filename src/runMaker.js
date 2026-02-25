@@ -152,6 +152,13 @@ async function main() {
   
   if (runOnce) {
     console.log('\n🔄 Running single cycle (--once mode)...');
+    // Fix: Initialize evidence folder and set running for --once mode
+    const fs = require('fs');
+    if (!fs.existsSync(makerLane.evidencePath)) {
+      fs.mkdirSync(makerLane.evidencePath, { recursive: true });
+    }
+    makerLane.running = true;
+    makerLane.loopCount = 0;
     try {
       await makerLane.loop();
       console.log('\n✅ Single cycle completed');
