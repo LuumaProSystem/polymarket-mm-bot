@@ -5,7 +5,10 @@
   "main": "src/bot.js",
   "scripts": {
     "start": "node src/bot.js",
-    "test": "node src/bot.js --test"
+    "test": "node src/bot.js --test",
+    "maker": "node src/runMaker.js --minutes 10",
+    "maker:once": "node src/runMaker.js --once",
+    "test:maker": "node test_integration.js"
   },
   "dependencies": {
     "@polymarket/clob-client": "^5.2.4",

@@ -1,6 +1,16 @@
 #!/usr/bin/env node
 
 /**
+ * ⚠️ DEPRECATED — This file is kept for backward compatibility.
+ * 
+ * USE: npm run maker        # Run canonical MakerLane (10 min)
+ * USE: npm run maker:once   # Run single cycle debug
+ * USE: npm run test:maker   # Run integration test
+ * 
+ * This file will be deprecated. Use src/runMaker.js instead.
+ * 
+ * ─────────────────────────────────────────────────────────────
+ * 
  * Polymarket Market Making Bot - v2.0 (Canonical)
  * 
  * Strategy: Fee-aware maker-first market making

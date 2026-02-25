@@ -499,44 +499,41 @@ class MakerLane {
       }
     }
     
-    // Write evidence
-    if (quoteIntents.length > 0) {
-      fs.writeFileSync(path.join(cyclePath, 'quote_intents.json'), JSON.stringify({
-        timestamp: new Date().toISOString(),
-        cycleId,
-        count: quoteIntents.length,
-        quotes: quoteIntents
-      }, null, 2));
-    }
+    // Write evidence (always write, even if empty)
+    fs.writeFileSync(path.join(cyclePath, 'quote_intents.json'), JSON.stringify({
+      timestamp: new Date().toISOString(),
+      cycleId,
+      count: quoteIntents.length,
+      quotes: quoteIntents,
+      reason: quoteIntents.length === 0 ? 'no valid quotes from generator' : null
+    }, null, 2));
     
-    if (riskDecisions.length > 0) {
-      fs.writeFileSync(path.join(cyclePath, 'risk_decision.json'), JSON.stringify({
-        timestamp: new Date().toISOString(),
-        cycleId,
-        summary: {
-          total: riskDecisions.length,
-          allowed: allowedQuotes.length,
-          denied: riskDecisions.length - allowedQuotes.length
-        },
-        decisions: riskDecisions.map(r => ({
-          tokenId: r.quote.tokenId,
-          side: r.quote.side,
-          allowed: r.decision.allowed,
-          reasons: r.decision.reasons || [],
-          edge: r.decision.edge
-        }))
-      }, null, 2));
-    }
+    fs.writeFileSync(path.join(cyclePath, 'risk_decision.json'), JSON.stringify({
+      timestamp: new Date().toISOString(),
+      cycleId,
+      summary: {
+        total: riskDecisions.length,
+        allowed: allowedQuotes.length,
+        denied: riskDecisions.length - allowedQuotes.length
+      },
+      decisions: riskDecisions.map(r => ({
+        tokenId: r.quote.tokenId,
+        side: r.quote.side,
+        allowed: r.decision.allowed,
+        reasons: r.decision.reasons || [],
+        edge: r.decision.edge
+      })),
+      reason: riskDecisions.length === 0 ? 'no quotes to check' : null
+    }, null, 2));
     
-    // TASK 2: Write submit_result.json with attempted, blocked, blocked_reason
-    if (submitResults.length > 0) {
-      fs.writeFileSync(path.join(cyclePath, 'submit_result.json'), JSON.stringify({
-        timestamp: new Date().toISOString(),
-        cycleId,
-        simMode: this.clobAdapter.simMode,
-        results: submitResults
-      }, null, 2));
-    }
+    // TASK 2: Write submit_result.json with attempted, blocked, blocked_reason (always write)
+    fs.writeFileSync(path.join(cyclePath, 'submit_result.json'), JSON.stringify({
+      timestamp: new Date().toISOString(),
+      cycleId,
+      simMode: this.clobAdapter.simMode,
+      results: submitResults,
+      reason: submitResults.length === 0 ? 'no orders attempted' : null
+    }, null, 2));
     
     // TASK 3: Write quote_lifecycle.json
     this._writeQuoteLifecycleEvidence(cyclePath, cycleId);
@@ -869,17 +866,23 @@ class MakerLane {
     
     fs.writeFileSync(path.join(cyclePath, 'inventory_state.json'), JSON.stringify(inventoryState, null, 2));
     
-    // TASK 5: Write sim_fills.json evidence
-    if (simFills && simFills.length > 0) {
-      fs.writeFileSync(path.join(cyclePath, 'sim_fills.json'), JSON.stringify({
-        timestamp: new Date().toISOString(),
-        cycleId,
-        simFillMode: this.simFillMode,
-        simFillMaxMs: this.simFillMaxMs,
-        fills: simFills,
-        fillCount: simFills.filter(f => f.filled).length
-      }, null, 2));
-    }
+    // TASK 5: Write sim_fills.json evidence (always write, even if empty)
+    const fillCount = simFills ? simFills.filter(f => f && f.filled).length : 0;
+    const reason = (!simFills || simFills.length === 0) 
+      ? 'no quotes submitted this cycle' 
+      : fillCount === 0 
+        ? 'no eligible touches within max ms' 
+        : null;
+    
+    fs.writeFileSync(path.join(cyclePath, 'sim_fills.json'), JSON.stringify({
+      timestamp: new Date().toISOString(),
+      cycleId,
+      simFillMode: this.simFillMode,
+      simFillMaxMs: this.simFillMaxMs,
+      fills: simFills || [],
+      fillCount: fillCount,
+      reason: reason
+    }, null, 2));
   }
   
   /**
