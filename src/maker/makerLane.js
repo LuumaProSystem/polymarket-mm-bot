@@ -613,6 +613,13 @@ class MakerLane {
     this._writeInventoryStateEvidence(cyclePath, cycleId, simFills);
     this._writeSkewDecisionEvidence(cyclePath, cycleId);
     
+    // Task 5: Write ws_stats.json and open_orders_snapshot.json
+    this._writeWsStatsEvidence(cyclePath, cycleId);
+    this._writeOpenOrdersSnapshotEvidence(cyclePath, cycleId);
+    
+    // Task 6: Write market_quality.json
+    this._writeMarketQualityEvidence(cyclePath, cycleId);
+    
     // Reconciliation
     await this.reconciliation();
     
@@ -1037,6 +1044,91 @@ class MakerLane {
       recentDecisions: recentSkewDecisions,
       skewBpsConfig: this.skewBps
     }, null, 2));
+  }
+  
+  /**
+   * Write ws_stats.json - WebSocket connection health
+   */
+  _writeWsStatsEvidence(cyclePath, cycleId) {
+    const wsStats = {
+      timestamp: new Date().toISOString(),
+      cycleId,
+      messages_total: this.wsStats.messages_total,
+      messages_parsed: this.wsStats.messages_parsed,
+      messages_l2_updates: this.wsStats.messages_l2_updates,
+      messages_unknown: this.wsStats.messages_unknown,
+      last_message_at: this.wsStats.last_message_at,
+      uptime_ms: this.wsStats.last_message_at ? Date.now() - this.startTime : 0,
+      ws_samples: this.wsStats.ws_samples.slice(-5)
+    };
+    
+    fs.writeFileSync(path.join(cyclePath, 'ws_stats.json'), JSON.stringify(wsStats, null, 2));
+  }
+  
+  /**
+   * Write open_orders_snapshot.json - Current open orders
+   */
+  _writeOpenOrdersSnapshotEvidence(cyclePath, cycleId) {
+    const snapshot = {
+      timestamp: new Date().toISOString(),
+      cycleId,
+      mode: this.clobAdapter?.simMode ? 'SIM' : 'LIVE',
+      localOrdersCount: this.localOrders.size,
+      localOrders: Array.from(this.localOrders.values()).map(o => ({
+        tokenId: o.tokenId,
+        side: o.side,
+        price: o.price,
+        size: o.size,
+        filled: o.filled || 0
+      })),
+      note: this.clobAdapter?.simMode ? 'SIM mode - local order tracking' : 'LIVE mode - would query CLOB'
+    };
+    
+    fs.writeFileSync(path.join(cyclePath, 'open_orders_snapshot.json'), JSON.stringify(snapshot, null, 2));
+  }
+  
+  /**
+   * Write market_quality.json - Per-token book quality metrics
+   */
+  _writeMarketQualityEvidence(cyclePath, cycleId) {
+    const bookSnapshot = this.bookState;
+    const qualityMetrics = [];
+    
+    for (const tokenId of Object.keys(bookSnapshot)) {
+      const book = bookSnapshot[tokenId];
+      if (!book || !book.bestBid || !book.bestAsk) continue;
+      
+      const spread = book.bestAsk - book.bestBid;
+      const midPrice = (book.bestBid + book.bestAsk) / 2;
+      const spreadBps = spread / midPrice * 10000;
+      
+      const meetsQuality = 
+        book.bestBid >= L2_QUALITY.QUOTE_MIN_BID &&
+        book.bestAsk <= L2_QUALITY.QUOTE_MAX_ASK &&
+        spread <= L2_QUALITY.QUOTE_MAX_SPREAD;
+      
+      qualityMetrics.push({
+        tokenId,
+        bestBid: book.bestBid,
+        bestAsk: book.bestAsk,
+        spread,
+        spreadBps: Math.round(spreadBps * 100) / 100,
+        midPrice,
+        topOfBookSize: book.bestBidSize || 0,
+        meetsQualityThreshold: meetsQuality
+      });
+    }
+    
+    const summary = {
+      timestamp: new Date().toISOString(),
+      cycleId,
+      totalTokens: qualityMetrics.length,
+      tokensMeetingQuality: qualityMetrics.filter(q => q.meetsQualityThreshold).length,
+      config: L2_QUALITY,
+      tokens: qualityMetrics
+    };
+    
+    fs.writeFileSync(path.join(cyclePath, 'market_quality.json'), JSON.stringify(summary, null, 2));
   }
 }
 
