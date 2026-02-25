@@ -9,7 +9,11 @@
     "maker": "node src/runMaker.js --minutes 10",
     "maker:once": "node src/runMaker.js --once",
     "test:maker": "node test_integration.js",
-    "test:ledger": "node tests/test_ledger_coherence.js"
+    "test:ledger": "node tests/test_ledger_coherence.js",
+    "test:fifo": "node tests/test_fifo_lots.js",
+    "test:persistence": "node tests/test_persistence.js",
+    "test:reconciliation": "node tests/test_reconciliation_fail_closed.js",
+    "test:bankroll": "node tests/test_bankroll.js"
   },
   "dependencies": {
     "@polymarket/clob-client": "^5.2.4",

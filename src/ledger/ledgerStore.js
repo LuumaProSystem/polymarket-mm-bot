@@ -11,6 +11,10 @@ const fs = require('fs');
 const path = require('path');
 const { createEmptyLedgerState, createEmptyLedgerEvents, createReconciliationStub } = require('./ledgerModels');
 const { calculateUnrealizedPnL, calculateGrossExposure, calculateNetPnL } = require('./ledgerMath');
+const { loadState, saveState, getPersistEvidence, deleteState } = require('./persistence');
+const { reconcileIncremental, reconcilePeriodic, createReconciliationEvidence } = require('./reconciliation');
+const { calculateBankroll, createBankrollReport } = require('./bankroll');
+const { createLot, matchFIFO, updateLotsAfterSell } = require('./lots');
 
 /**
  * LedgerStore - maintains positions and handles persistence
@@ -21,9 +25,16 @@ class LedgerStore {
     this.positions = new Map(); // key: token_id -> Position
     this.events = []; // Array of fill events
     this.currentCycleId = 'cycle_1';
+    this.reconciliationPaused = false; // Per Module 9.7 - fail-closed
+    
+    // Lots tracking (per Module 9.3.2)
+    this.lots = new Map(); // key: token_id -> Array of lots
     
     // Per PDF Section 9.3: keyed by (market_id, token_id)
     this.positionsByMarket = new Map(); // key: market_id -> token_id -> Position
+    
+    // Persistence path
+    this.persistencePath = options.persistencePath || null;
   }
 
   setCycleId(cycleId) {
@@ -146,6 +157,149 @@ class LedgerStore {
     this.clearEvents();
 
     return { statePath, eventsPath, reconPath };
+  }
+
+  /**
+   * Save state to persistence layer (per Module 9.6)
+   */
+  persist() {
+    if (!this.persistencePath) {
+      this.persistencePath = require('./persistence').STATE_FILE;
+    }
+    
+    const state = {
+      timestamp: new Date().toISOString(),
+      cycleId: this.currentCycleId,
+      positions: Array.from(this.positions.values()),
+      lots: Array.from(this.lots.entries()),
+      reconciliationPaused: this.reconciliationPaused
+    };
+    
+    return saveState(state);
+  }
+
+  /**
+   * Load state from persistence layer (per Module 9.6)
+   */
+  loadFromPersistence() {
+    const state = loadState();
+    if (!state) return false;
+    
+    // Restore positions
+    if (state.positions) {
+      this.positions.clear();
+      for (const pos of state.positions) {
+        this.positions.set(pos.token_id, pos);
+      }
+    }
+    
+    // Restore lots
+    if (state.lots) {
+      this.lots = new Map(state.lots);
+    }
+    
+    // Restore reconciliation state
+    if (state.reconciliationPaused !== undefined) {
+      this.reconciliationPaused = state.reconciliationPaused;
+    }
+    
+    return true;
+  }
+
+  /**
+   * Run reconciliation check (per Module 9.7)
+   * @param {Object} externalState - External state from Polymarket
+   * @param {string} type - 'INCREMENTAL' or 'PERIODIC'
+   * @returns {Object} Reconciliation result
+   */
+  reconcile(externalState, type = 'INCREMENTAL') {
+    const ledgerState = {
+      positions: Array.from(this.positions.values()),
+      cash_balance_usd: externalState.cashBalance || 100 // Default $100 bankroll
+    };
+    
+    let result;
+    if (type === 'PERIODIC') {
+      result = reconcilePeriodic(ledgerState, externalState);
+    } else {
+      result = reconcileIncremental(ledgerState, externalState);
+    }
+    
+    // Fail-closed: pause trading on mismatch
+    if (result.action === 'PAUSE_TRADING') {
+      this.reconciliationPaused = true;
+      console.warn(`[Ledger] ⚠️ RECONCILIATION MISMATCH - TRADING PAUSED: ${result.mismatch_reasons.join(', ')}`);
+    }
+    
+    return result;
+  }
+
+  /**
+   * Check if trading is allowed (per Module 9.7)
+   * @returns {boolean} True if trading allowed
+   */
+  isTradingAllowed() {
+    return !this.reconciliationPaused;
+  }
+
+  /**
+   * Resume trading after successful reconciliation
+   */
+  resumeTrading() {
+    this.reconciliationPaused = false;
+    console.log('[Ledger] ✅ Trading resumed after successful reconciliation');
+  }
+
+  /**
+   * Calculate bankroll (per Module 9.10)
+   * @param {number} openOrdersValue - Value locked in open orders
+   * @returns {Object} Bankroll report
+   */
+  getBankroll(openOrdersValue = 0) {
+    const ledgerState = {
+      positions: Array.from(this.positions.values()),
+      cash_balance_usd: 100 // Default or load from state
+    };
+    
+    return calculateBankroll(ledgerState, openOrdersValue);
+  }
+
+  /**
+   * Ingest a fill and update lots (per Module 9.3, 9.4)
+   * @param {Object} fill - Fill object
+   */
+  ingestFill(fill) {
+    const tokenKey = `${fill.market_id}:${fill.token_id}`;
+    
+    // Get existing lots for this token
+    if (!this.lots.has(tokenKey)) {
+      this.lots.set(tokenKey, []);
+    }
+    const tokenLots = this.lots.get(tokenKey);
+    
+    if (fill.side === 'BUY') {
+      // Create new lot
+      const newLot = createLot(fill);
+      tokenLots.push(newLot);
+    } else if (fill.side === 'SELL') {
+      // Match against buy lots (FIFO)
+      const buyLots = tokenLots.filter(l => l.shares_remaining > 0);
+      const matchResult = matchFIFO(buyLots, fill);
+      
+      if (matchResult.success) {
+        // Update lots
+        const updatedLots = updateLotsAfterSell(tokenLots, matchResult.matchedLots);
+        this.lots.set(tokenKey, updatedLots);
+        
+        // Update position with realized PnL
+        const pos = this.positions.get(fill.token_id);
+        if (pos) {
+          pos.realized_pnl_usdc = (pos.realized_pnl_usdc || 0) + matchResult.realizedPnL;
+        }
+      } else {
+        console.warn(`[Ledger] ⚠️ FIFO match failed: ${matchResult.error}`);
+      }
+    }
   }
 
   loadFromState(statePath) {

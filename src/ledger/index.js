@@ -13,6 +13,12 @@ const {
   createReconciliationStub 
 } = require('./ledgerModels');
 
+// Day 2 modules
+const lots = require('./lots');
+const persistence = require('./persistence');
+const reconciliation = require('./reconciliation');
+const bankroll = require('./bankroll');
+
 module.exports = {
   // Classes
   LedgerStore,
@@ -23,5 +29,11 @@ module.exports = {
   createEmptyPosition,
   createEmptyLedgerState,
   createEmptyLedgerEvents,
-  createReconciliationStub
+  createReconciliationStub,
+  
+  // Day 2 modules
+  lots,
+  persistence,
+  reconciliation,
+  bankroll
 };
