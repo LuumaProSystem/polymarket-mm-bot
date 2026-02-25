@@ -426,6 +426,7 @@ class MakerLane {
   async loop() {
     if (!this.running) return;
     
+    const loopStartTime = Date.now();
     this.loopCount++;
     const cycleId = `cycle_${this.loopCount}`;
     const cyclePath = path.join(this.evidencePath, cycleId);
@@ -1171,15 +1172,17 @@ class MakerLane {
    */
   _writeTimingEvidence(cyclePath, cycleId, loopStartTime) {
     const loopEndTime = Date.now();
+    const loopDuration = loopEndTime - loopStartTime;
+    const latency = Math.max(0, loopDuration - this.loopIntervalMs);
     const timing = {
       timestamp: new Date().toISOString(),
       cycleId,
       loop_start_ms: loopStartTime,
       loop_end_ms: loopEndTime,
-      loop_duration_ms: loopEndTime - loopStartTime,
+      loop_duration_ms: loopDuration,
       target_interval_ms: this.loopIntervalMs,
-      latency_ms: Math.max(0, (loopEndTime - loopStartTime) - this.loopIntervalMs),
-      healthy: (loopEndTime - loopStartTime) <= this.loopIntervalMs * 1.5
+      latency_ms: latency,
+      healthy: loopDuration <= this.loopIntervalMs * 1.5
     };
     
     fs.writeFileSync(path.join(cyclePath, 'timing.json'), JSON.stringify(timing, null, 2));
