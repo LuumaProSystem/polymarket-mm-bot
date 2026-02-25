@@ -224,7 +224,8 @@ class MakerLane {
       PLACED: 0,
       REPLACED: 0,
       AGED_OUT: 0,
-      KEPT: 0
+      KEPT: 0,
+      FILLED_SIM: 0
     };
     
     // Task 4: Inventory Tracking Config
@@ -605,6 +606,9 @@ class MakerLane {
     // TASK 3: Write quote_lifecycle.json
     this._writeQuoteLifecycleEvidence(cyclePath, cycleId);
     
+    // TRACE: Write trace_ids.json to track quote_id flow
+    this._writeTraceIdsEvidence(cyclePath, cycleId, quoteIntents, allowedQuotes, drainedIntents, ordersSubmitted);
+    
     // TASK 4: Write inventory_state.json and skew_decision.json
     this._writeInventoryStateEvidence(cyclePath, cycleId, simFills);
     this._writeSkewDecisionEvidence(cyclePath, cycleId);
@@ -626,6 +630,7 @@ class MakerLane {
    * Register a new quote in the lifecycle tracker
    */
   _registerQuote(quote) {
+    console.log(`[DEBUG] _registerQuote: quoteId=${quote.quote_id}, tokenId=${quote.tokenId?.slice(0,20)}...`);
     const quoteRecord = {
       quoteId: quote.quote_id,
       tokenId: quote.token_id,
@@ -652,7 +657,11 @@ class MakerLane {
    */
   _updateQuoteState(quoteId, newState) {
     const record = this.quoteRegistry.get(quoteId);
-    if (!record) return null;
+    if (!record) {
+      console.log(`[DEBUG] _updateQuoteState FAILED: quoteId=${quoteId} not in registry (registry size=${this.quoteRegistry.size})`);
+      return null;
+    }
+    console.log(`[DEBUG] _updateQuoteState SUCCESS: quoteId=${quoteId} ${record.state} -> ${newState}`);
     
     const oldState = record.state;
     record.state = newState;
@@ -698,6 +707,69 @@ class MakerLane {
       activeQuotes: activeQuotes,
       registrySize: this.quoteRegistry.size
     }, null, 2));
+  }
+  
+  /**
+   * Write trace_ids.json evidence to track quote_id flow through the pipeline
+   * TRACE: quote_ids generated → registered → enqueued → drained/submitted → lifecycle-updated
+   */
+  _writeTraceIdsEvidence(cyclePath, cycleId, quoteIntents, allowedQuotes, drainedIntents, ordersSubmitted) {
+    const traceData = {
+      timestamp: new Date().toISOString(),
+      cycleId,
+      trace: {
+        generated: quoteIntents.map(q => ({
+          quote_id: q.quote_id,
+          token_id: q.token_id,
+          side: q.side,
+          price: q.price
+        })),
+        registered: Array.from(this.quoteRegistry.keys()),
+        enqueued: allowedQuotes.map(({ quote }) => ({
+          quote_id: quote.quote_id,
+          token_id: quote.token_id,
+          side: quote.side,
+          price: quote.price
+        })),
+        drained: drainedIntents.map(({ quote }) => ({
+          quote_id: quote.quote_id,
+          token_id: quote.token_id,
+          side: quote.side,
+          price: quote.price
+        })),
+        submitted: ordersSubmitted.map(({ quote, result }) => ({
+          quote_id: quote.quote_id,
+          token_id: quote.token_id,
+          side: quote.side,
+          price: quote.price,
+          would_submit: result?.would_submit,
+          attempted: result?.attempted,
+          simulated: result?.simulated
+        })),
+        lifecycle_updated: ordersSubmitted.map(({ quote }) => {
+          const record = this.quoteRegistry.get(quote.quote_id);
+          return {
+            quote_id: quote.quote_id,
+            found_in_registry: !!record,
+            current_state: record?.state || 'NOT_FOUND',
+            transitions: record?.transitions?.length || 0
+          };
+        })
+      },
+      counts: {
+        generated: quoteIntents.length,
+        registered: this.quoteRegistry.size,
+        enqueued: allowedQuotes.length,
+        drained: drainedIntents.length,
+        submitted: ordersSubmitted.length,
+        lifecycle_updated_successfully: ordersSubmitted.filter(({ quote }) => {
+          const record = this.quoteRegistry.get(quote.quote_id);
+          return record && record.state !== 'NEW';
+        }).length
+      }
+    };
+    
+    fs.writeFileSync(path.join(cyclePath, 'trace_ids.json'), JSON.stringify(traceData, null, 2));
   }
   
   // TASK 4: Inventory Tracking Methods
