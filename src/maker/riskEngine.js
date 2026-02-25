@@ -55,7 +55,7 @@ class RiskEngine {
     };
     
     // L2 Sanity thresholds
-    this.minBidPrice = 0.05;
+    this.minBidPrice = parseFloat(process.env.MIN_BID_PRICE) || 0.01; // Allow low-priced markets
     this.maxAskPrice = 0.95;
     this.maxSpread = 0.05;
   }

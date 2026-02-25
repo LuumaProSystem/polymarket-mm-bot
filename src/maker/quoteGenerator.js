@@ -95,7 +95,7 @@ class QuoteGenerator {
           price = bestAsk - this.tick;
         }
         
-        price = this.roundToTick(price);
+        price = this.roundToTick(price, this.tick);
         
         if (price > 0 && price < bestAsk) {
           // USD-based sizing: compute shares from USD
@@ -119,7 +119,7 @@ class QuoteGenerator {
           price = bestBid + this.tick;
         }
         
-        price = this.roundToTick(price);
+        price = this.roundToTick(price, this.tick);
         
         if (price > 0 && price > bestBid) {
           // USD-based sizing: compute shares from USD
@@ -181,9 +181,12 @@ class QuoteGenerator {
   
   /**
    * Round price to valid tick size
+   * @param {number} price - The price to round
+   * @param {number} tick - Optional tick size (defaults to this.tickSize)
    */
-  roundToTick(price) {
-    return Math.round(price / this.tickSize) * this.tickSize;
+  roundToTick(price, tick = null) {
+    const tickSize = tick || this.tickSize;
+    return Math.round(price / tickSize) * tickSize;
   }
   
   /**

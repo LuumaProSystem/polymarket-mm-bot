@@ -232,6 +232,10 @@ class MakerLane {
     this.invUsd = {}; // token_id -> USD value of position
     this.inventoryHistory = []; // track changes over time
     
+    // Task 5: Recent books buffer for SIM_FILL detection
+    this.recentBooks = []; // circular buffer of recent book states
+    this.maxRecentBooks = 60; // 60 cycles * 500ms = 30s of history
+    
     // Task 4: Skew Tracking
     this.skewAdjustments = []; // track skew decisions per cycle
     
@@ -242,6 +246,16 @@ class MakerLane {
     
     this.armed = process.env.MAKER_ARMED === 'true';
     
+    // SIM_FILL_MODE: simulate fills in ARMED SIM mode
+    // none = no fills, touch = fill if quote would be hit
+    this.simFillMode = process.env.SIM_FILL_MODE || 'none';
+    this.simFillMaxMs = parseInt(process.env.SIM_FILL_MAX_MS) || 5000;
+    
+    // Guardrail: SIM_FILL_MODE requires SIM_MODE=true
+    if (this.simFillMode !== 'none' && process.env.SIM_MODE !== 'true') {
+      throw new Error(`SIM_FILL_MODE=${this.simFillMode} requires SIM_MODE=true`);
+    }
+    
     // Use known-good seed IDs (Phase 3.3)
     this.subscribeTokens = SEED_ASSET_IDS;
   }
@@ -249,6 +263,9 @@ class MakerLane {
   async start() {
     console.log('🚀 Maker Lane Starting...');
     console.log(`   Armed: ${this.armed}`);
+    console.log(`   SIM_MODE: ${this.clobAdapter.simMode}`);
+    console.log(`   SIM_FILL_MODE: ${this.simFillMode}`);
+    console.log(`   SIM_FILL_MAX_MS: ${this.simFillMaxMs}`);
     console.log(`   Loop interval: ${LOOP_INTERVAL_MS}ms`);
     console.log(`   Quote Max Age: ${this.quoteMaxAgeMs}ms`);
     console.log(`   Cancel/Replace: ${this.cancelReplaceEnabled}`);
@@ -406,6 +423,12 @@ class MakerLane {
     // Get book snapshot
     const bookSnapshot = JSON.parse(JSON.stringify(this.bookState));
     
+    // TASK 5: Add book to recentBooks buffer for SIM_FILL detection
+    this.recentBooks.push(bookSnapshot);
+    if (this.recentBooks.length > this.maxRecentBooks) {
+      this.recentBooks.shift();
+    }
+    
     // Generate quotes - iterate over YES/NO token pairs
     const quoteIntents = [];
     for (let i = 0; i < SEED_ASSET_IDS.length; i += 2) {
@@ -430,6 +453,7 @@ class MakerLane {
     // Submit orders
     const ordersSubmitted = [];
     const submitResults = [];
+    const simFills = [];
     for (const { quote, decision } of allowedQuotes) {
       if (ordersSubmitted.length >= this.maxOrdersPerCycle) break;
       
@@ -460,6 +484,18 @@ class MakerLane {
         
         // TASK 4: Update inventory (add position)
         this._updateInventory(quote, 'add');
+        
+        // TASK 5: Simulate fills in SIM mode
+        if (this.simFillMode === 'touch' && this.clobAdapter.simMode) {
+          const fill = this._simulateFill(quote, bookSnapshot, this.recentBooks);
+          if (fill) {
+            simFills.push(fill);
+            // Apply fill to inventory
+            this._applySimFill(fill);
+            // Update lifecycle to FILLED_SIM
+            this._updateQuoteState(quote.quote_id, 'FILLED_SIM');
+          }
+        }
       }
     }
     
@@ -486,7 +522,8 @@ class MakerLane {
           tokenId: r.quote.tokenId,
           side: r.quote.side,
           allowed: r.decision.allowed,
-          reason: r.decision.reason
+          reasons: r.decision.reasons || [],
+          edge: r.decision.edge
         }))
       }, null, 2));
     }
@@ -505,7 +542,7 @@ class MakerLane {
     this._writeQuoteLifecycleEvidence(cyclePath, cycleId);
     
     // TASK 4: Write inventory_state.json and skew_decision.json
-    this._writeInventoryStateEvidence(cyclePath, cycleId);
+    this._writeInventoryStateEvidence(cyclePath, cycleId, simFills);
     this._writeSkewDecisionEvidence(cyclePath, cycleId);
     
     // Reconciliation
@@ -649,6 +686,98 @@ class MakerLane {
   }
   
   /**
+   * Simulate fills for submitted quotes (SIM_FILL_MODE=touch)
+   * For BUY quotes: fill if future bestAsk <= buyPrice within SIM_FILL_MAX_MS
+   * For SELL quotes: fill if future bestBid >= sellPrice within SIM_FILL_MAX_MS
+   * @param {Object} submittedQuote - The submitted quote with tokenId, side, price, size
+   * @param {Object} currentBook - Current book state {bestBid, bestAsk}
+   * @param {Array} recentBooks - Array of recent book snapshots for fill detection
+   * @returns {Object|null} - Fill info or null if no fill
+   */
+  _simulateFill(submittedQuote, currentBook, recentBooks) {
+    if (this.simFillMode !== 'touch') return null;
+    if (!this.clobAdapter.simMode) return null; // Only in SIM mode
+    
+    const { tokenId, side, price, size } = submittedQuote;
+    const fillData = {
+      quote_id: submittedQuote.quote_id,
+      tokenId,
+      side,
+      price,
+      size,
+      fill_price: null,
+      fill_time_ms: null,
+      trigger_book: null,
+      filled: false
+    };
+    
+    // Check recent books for fill condition
+    // BUY fills if future bestAsk <= buyPrice
+    // SELL fills if future bestBid >= sellPrice
+    for (let i = 0; i < recentBooks.length; i++) {
+      const book = recentBooks[i];
+      if (!book || !book.bestBid || !book.bestAsk) continue;
+      
+      const timeDiff = i * LOOP_INTERVAL_MS; // approximate time since submission
+      
+      if (timeDiff > this.simFillMaxMs) break; // Past max fill window
+      
+      let fillTriggered = false;
+      if (side === 'BUY' && book.bestAsk <= price) {
+        fillTriggered = true;
+        fillData.fill_price = book.bestAsk;
+      } else if (side === 'SELL' && book.bestBid >= price) {
+        fillTriggered = true;
+        fillData.fill_price = book.bestBid;
+      }
+      
+      if (fillTriggered) {
+        fillData.filled = true;
+        fillData.fill_time_ms = timeDiff;
+        fillData.trigger_book = { bestBid: book.bestBid, bestAsk: book.bestAsk };
+        return fillData;
+      }
+    }
+    
+    return fillData;
+  }
+  
+  /**
+   * Apply simulated fill to inventory
+   * @param {Object} fill - Fill data from _simulateFill
+   */
+  _applySimFill(fill) {
+    if (!fill || !fill.filled) return;
+    
+    const { tokenId, side, price, size } = fill;
+    const usdValue = size * price;
+    
+    // Update inventory: BUY increases position, SELL decreases
+    if (side === 'BUY') {
+      this.invShares[tokenId] = (this.invShares[tokenId] || 0) + size;
+      this.invUsd[tokenId] = (this.invUsd[tokenId] || 0) + usdValue;
+    } else {
+      this.invShares[tokenId] = (this.invShares[tokenId] || 0) - size;
+      this.invUsd[tokenId] = (this.invUsd[tokenId] || 0) - usdValue;
+    }
+    
+    console.log(`   [SIM_FILL] ${side} ${size} @ ${price} (${usdValue.toFixed(2)} USD)`);
+    
+    // Record in history
+    this.inventoryHistory.push({
+      timestamp: new Date().toISOString(),
+      tokenId,
+      side,
+      price,
+      size,
+      usdValue,
+      action: 'SIM_FILL',
+      invShares: this.invShares[tokenId],
+      invUsd: this.invUsd[tokenId]
+    });
+  }
+  
+  /**
    * Calculate skew adjustment based on inventory
    */
   _calculateSkewAdjustment(tokenId, basePrice, side) {
@@ -711,8 +840,11 @@ class MakerLane {
   
   /**
    * Write inventory_state.json evidence
+   * @param {string} cyclePath - Path to cycle folder
+   * @param {string} cycleId - Cycle ID
+   * @param {Array} simFills - Array of simulated fills from this cycle
    */
-  _writeInventoryStateEvidence(cyclePath, cycleId) {
+  _writeInventoryStateEvidence(cyclePath, cycleId, simFills = []) {
     const inventoryState = {
       timestamp: new Date().toISOString(),
       cycleId,
@@ -736,6 +868,18 @@ class MakerLane {
     };
     
     fs.writeFileSync(path.join(cyclePath, 'inventory_state.json'), JSON.stringify(inventoryState, null, 2));
+    
+    // TASK 5: Write sim_fills.json evidence
+    if (simFills && simFills.length > 0) {
+      fs.writeFileSync(path.join(cyclePath, 'sim_fills.json'), JSON.stringify({
+        timestamp: new Date().toISOString(),
+        cycleId,
+        simFillMode: this.simFillMode,
+        simFillMaxMs: this.simFillMaxMs,
+        fills: simFills,
+        fillCount: simFills.filter(f => f.filled).length
+      }, null, 2));
+    }
   }
   
   /**
