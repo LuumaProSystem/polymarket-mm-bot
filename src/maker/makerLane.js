@@ -12,6 +12,7 @@ const { load } = require('dotenv').config();
 const { QuoteIntent, LiveOrder, MakerInventory, MakerMetrics } = require('../models/makerModels');
 const { QuoteGenerator } = require('./quoteGenerator');
 const { RiskEngine } = require('./riskEngine');
+const SubmitScheduler = require('./submitScheduler');
 const ClobAdapter = require('../exec/clobAdapter');
 
 const EVIDENCE_DIR = path.join(__dirname, '..', '..', 'evidence');
@@ -193,6 +194,11 @@ class MakerLane {
     });
     console.log(`   SIM_MODE: ${this.clobAdapter.simMode}`);
     
+    // Submit Scheduler (token-bucket rate limiter)
+    this.scheduler = new SubmitScheduler({
+      evidenceDir: null // Will be set per-run
+    });
+    
     // Dynamic market resolver
     this.marketResolver = new MarketResolver();
     
@@ -241,6 +247,10 @@ class MakerLane {
     
     this.runId = `maker_${Date.now()}`;
     this.evidencePath = path.join(EVIDENCE_DIR, this.runId);
+    
+    // Set scheduler evidence directory
+    this.scheduler.evidenceDir = this.evidencePath;
+    
     this.loopCount = 0;
     this.running = false;
     
@@ -450,12 +460,47 @@ class MakerLane {
     
     const allowedQuotes = riskDecisions.filter(r => r.decision.allowed);
     
-    // Submit orders
+    // Enqueue allowed quotes into scheduler
+    const enqueueDecisions = [];
+    for (const { quote, decision } of allowedQuotes) {
+      // Apply quote replacement policy before enqueueing
+      const existingQuote = this.quoteRegistry.get(quote.quote_id);
+      const shouldEnqueue = this.scheduler.shouldEnqueue(
+        {
+          token_id: quote.token_id,
+          side: quote.side,
+          price: quote.price,
+          netBps: decision.edge?.netBps || 0,
+          enqueuedAt: Date.now()
+        },
+        existingQuote ? { 
+          price: existingQuote.price, 
+          enqueuedAt: existingQuote.createdAt 
+        } : null
+      );
+      
+      if (shouldEnqueue) {
+        this.scheduler.enqueue({
+          quote,
+          decision,
+          enqueuedAt: Date.now()
+        });
+        enqueueDecisions.push({ quote, decision: 'ENQUEUED' });
+      } else {
+        enqueueDecisions.push({ quote, decision: 'SUPPRESSED_REQUOTE' });
+      }
+    }
+    
+    // Drain intents that can be submitted now
+    const drainedIntents = this.scheduler.drain();
+    
+    // Submit drained orders
     const ordersSubmitted = [];
     const submitResults = [];
     const simFills = [];
-    for (const { quote, decision } of allowedQuotes) {
-      if (ordersSubmitted.length >= this.maxOrdersPerCycle) break;
+    
+    for (const intent of drainedIntents) {
+      const { quote, decision } = intent;
       
       // TASK 4: Apply skew adjustment based on inventory
       const { skewedPrice, skewDecision } = this._calculateSkewAdjustment(
@@ -476,7 +521,15 @@ class MakerLane {
       const result = await this.clobAdapter.placeOrder(orderPayload, { bookState: bookSnapshot });
       submitResults.push(result);
       
+      console.log(`[DEBUG] result: simulated=${result?.simulated}, would_submit=${result?.would_submit}, attempted=${result?.attempted}`);
+      
+      // Determine blocked source for evidence
+      const blockedSource = result?.blocked 
+        ? (this.clobAdapter.simMode ? 'SIM_MODE' : 'INTERNAL_LIMITER')
+        : null;
+      
       if (result?.simulated || result?.would_submit) {
+        console.log(`[DEBUG] Condition TRUE - updating lifecycle`);
         ordersSubmitted.push({ quote, result, decision });
         
         // TASK 3: Update quote state to PLACED
@@ -497,7 +550,13 @@ class MakerLane {
           }
         }
       }
+      
+      // Add blocked source to result for evidence
+      result.blocked_source = blockedSource;
     }
+    
+    // Write scheduler evidence
+    this.scheduler.writeEvidence(cycleId);
     
     // Write evidence (always write, even if empty)
     fs.writeFileSync(path.join(cyclePath, 'quote_intents.json'), JSON.stringify({
@@ -527,11 +586,19 @@ class MakerLane {
     }, null, 2));
     
     // TASK 2: Write submit_result.json with attempted, blocked, blocked_reason (always write)
+    const schedulerState = this.scheduler.getState();
     fs.writeFileSync(path.join(cyclePath, 'submit_result.json'), JSON.stringify({
       timestamp: new Date().toISOString(),
       cycleId,
       simMode: this.clobAdapter.simMode,
       results: submitResults,
+      scheduler: {
+        queue_len: schedulerState.queue_len,
+        tokens: schedulerState.tokens,
+        enqueued_count: allowedQuotes.length,
+        drained_count: drainedIntents.length,
+        last_block_source: schedulerState.last_block_source
+      },
       reason: submitResults.length === 0 ? 'no orders attempted' : null
     }, null, 2));
     

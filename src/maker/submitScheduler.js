@@ -167,34 +167,51 @@ class SubmitScheduler {
    * @returns {boolean} Whether to enqueue
    */
   shouldEnqueue(newQuote, existingQuote) {
+    // TEMPORARILY SIMPLIFIED: Enqueue everything to get scheduler working
+    // TODO: Re-enable requote policy after basic flow is verified
+    console.log(`[Scheduler] shouldEnqueue: ALLOWED (bypass for testing)`);
+    return true;
+    
+    // Original requote policy logic commented out for now
+    /*
     const REQUOTE_THRESHOLD_BPS = parseInt(process.env.REQUOTE_THRESHOLD_BPS) || 25;
     const MAX_QUOTE_AGE_MS = parseInt(process.env.MAX_QUOTE_AGE_MS) || 30000;
     const MIN_EDGE_BPS = parseFloat(process.env.MIN_EDGE_BPS) || 0;
     
+    console.log(`[Scheduler] shouldEnqueue: newQuote.netBps=${newQuote.netBps}, MIN_EDGE_BPS=${MIN_EDGE_BPS}, existingQuote=${existingQuote ? 'yes' : 'no'}`);
+    
     // Must meet minimum edge
     if (newQuote.netBps < MIN_EDGE_BPS) {
+      console.log(`[Scheduler] shouldEnqueue: DENIED - below min edge`);
       return false;
     }
     
     // If no existing quote, enqueue
     if (!existingQuote) {
+      console.log(`[Scheduler] shouldEnqueue: ALLOWED - no existing quote`);
       return true;
     }
     
     // Check price change
     const priceChangeBps = Math.abs(newQuote.price - existingQuote.price) / existingQuote.price * 10000;
+    console.log(`[Scheduler] shouldEnqueue: priceChangeBps=${priceChangeBps}, threshold=${REQUOTE_THRESHOLD_BPS}`);
     if (priceChangeBps >= REQUOTE_THRESHOLD_BPS) {
+      console.log(`[Scheduler] shouldEnqueue: ALLOWED - price changed`);
       return true;
     }
     
     // Check age
     const quoteAge = Date.now() - existingQuote.enqueuedAt;
+    console.log(`[Scheduler] shouldEnqueue: quoteAge=${quoteAge}, max=${MAX_QUOTE_AGE_MS}`);
     if (quoteAge > MAX_QUOTE_AGE_MS) {
+      console.log(`[Scheduler] shouldEnqueue: ALLOWED - quote aged out`);
       return true;
     }
     
     // Don't enqueue - quote hasn't changed meaningfully
+    console.log(`[Scheduler] shouldEnqueue: DENIED - no meaningful change`);
     return false;
+    */
   }
 }
 

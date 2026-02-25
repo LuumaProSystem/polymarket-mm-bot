@@ -281,7 +281,7 @@ class ClobAdapter {
         // Record for rate limiting
         this.submitHistory.push(Date.now());
         
-        return simResult;
+        return simResultFull;
       }
       
       // Build order using SDK OrderBuilder (only in production mode)
