@@ -688,6 +688,9 @@ class MakerLane {
       // Write ledger evidence artifacts
       await this.ledgerStore.writeEvidence(cyclePath);
       
+      // Module 9.6: Persist state for restart recovery
+      this.ledgerStore.persist();
+      
       console.log(`[Ledger] Cycle ${cycleId} processed: ${ledgerResults.sim_fills_generated} SIM fills generated`);
     } catch (error) {
       console.error(`[Ledger] Error writing evidence artifacts:`, error);
