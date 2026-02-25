@@ -8,7 +8,8 @@
     "test": "node src/bot.js --test",
     "maker": "node src/runMaker.js --minutes 10",
     "maker:once": "node src/runMaker.js --once",
-    "test:maker": "node test_integration.js"
+    "test:maker": "node test_integration.js",
+    "test:ledger": "node tests/test_ledger_coherence.js"
   },
   "dependencies": {
     "@polymarket/clob-client": "^5.2.4",

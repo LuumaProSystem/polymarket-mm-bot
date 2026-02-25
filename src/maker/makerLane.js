@@ -14,6 +14,9 @@ const { QuoteGenerator } = require('./quoteGenerator');
 const { RiskEngine } = require('./riskEngine');
 const SubmitScheduler = require('./submitScheduler');
 const ClobAdapter = require('../exec/clobAdapter');
+// Module 9: Ledger/PnL imports
+const ledgerStore = require('../ledger/ledgerStore');
+const ledgerIngest = require('../ledger/ledgerIngest');
 
 const EVIDENCE_DIR = path.join(__dirname, '..', '..', 'evidence');
 
@@ -33,14 +36,27 @@ const RECON_INTERVAL_MS = 15000; // 15s
 
 // L2 Quality thresholds for auto-selection
 // YES tokens: prices near 0, NO tokens: prices near 1
-const L2_QUALITY = {
-  MIN_BID: 0.001, // YES tokens can have bids as low as 0.001
-  MAX_ASK: 0.999, // NO tokens can have asks up to 0.999
-  MAX_SPREAD: 0.10, // Max 10% spread for discovery
-  // Thresholds for actual quoting
-  QUOTE_MIN_BID: 0.001, // Allow very low bids (YES tokens)
-  QUOTE_MAX_ASK: 0.999, // Allow very high asks (NO tokens)
-  QUOTE_MAX_SPREAD: 0.05 // Max 5% spread for quoting
+// P0.5: LIVE_MODE thresholds (tighter for live, looser for sim)
+const isLiveMode = process.env.LIVE_MODE === 'true';
+const L2_QUALITY = isLiveMode ? {
+  // LIVE: Conservative thresholds to avoid adverse selection
+  MIN_BID: 0.05,
+  MAX_ASK: 0.95,
+  MAX_SPREAD: 0.02,
+  QUOTE_MIN_BID: 0.05,
+  QUOTE_MAX_ASK: 0.95,
+  QUOTE_MAX_SPREAD: 0.02,
+  // Liquidity proxy: require updates per minute
+  MIN_UPDATES_PER_MIN: 10
+} : {
+  // SIM: Permissive thresholds for testing
+  MIN_BID: 0.001,
+  MAX_ASK: 0.999,
+  MAX_SPREAD: 0.10,
+  QUOTE_MIN_BID: 0.001,
+  QUOTE_MAX_ASK: 0.999,
+  QUOTE_MAX_SPREAD: 0.05,
+  MIN_UPDATES_PER_MIN: 0
 };
 
 // Active token IDs (fetched from gamma-api 2026-02-22)
@@ -246,7 +262,9 @@ class MakerLane {
     // Task 4: Skew Tracking
     this.skewAdjustments = []; // track skew decisions per cycle
     
-    this.runId = `maker_${Date.now()}`;
+    // P0.5: Support custom run prefix for DRY_SIGN validation
+    const runPrefix = process.env.RUN_PREFIX || 'maker';
+    this.runId = `${runPrefix}_${Date.now()}`;
     this.evidencePath = path.join(EVIDENCE_DIR, this.runId);
     
     // Set scheduler evidence directory
@@ -269,6 +287,10 @@ class MakerLane {
     
     // Use known-good seed IDs (Phase 3.3)
     this.subscribeTokens = SEED_ASSET_IDS;
+    
+    // Module 9: Ledger/PnL initialization
+    this.ledgerStore = ledgerStore;
+    this.ledgerIngest = ledgerIngest;
   }
   
   async start() {
@@ -287,6 +309,10 @@ class MakerLane {
       fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
     }
     fs.mkdirSync(this.evidencePath, { recursive: true });
+    
+    // Module 9: Initialize ledger store
+    this.ledgerStore.initialize(this.evidencePath, 'cycle_0');
+    console.log('[Ledger] Initialized for evidence path:', this.evidencePath);
     
     this.connectWS();
     this.running = true;
@@ -431,6 +457,9 @@ class MakerLane {
     const cycleId = `cycle_${this.loopCount}`;
     const cyclePath = path.join(this.evidencePath, cycleId);
     fs.mkdirSync(cyclePath, { recursive: true });
+    
+    // Module 9: Update ledger store with current cycle ID
+    this.ledgerStore.setCycleId(cycleId);
     
     // Get book snapshot
     const bookSnapshot = JSON.parse(JSON.stringify(this.bookState));
@@ -614,12 +643,55 @@ class MakerLane {
     this._writeInventoryStateEvidence(cyclePath, cycleId, simFills);
     this._writeSkewDecisionEvidence(cyclePath, cycleId);
     
+    // Module 9: Ingest sim fills into ledger
+    if (simFills && simFills.length > 0) {
+      for (const fill of simFills) {
+        if (fill && fill.filled) {
+          const ledgerFill = {
+            fill_id: fill.quote_id || `fill_${Date.now()}`,
+            ts: fill.ts || Date.now(),
+            market_id: fill.marketId || null,
+            token_id: fill.tokenId || fill.tokenIdYes || fill.tokenIdNo,
+            side: fill.side,
+            price: fill.price,
+            shares: fill.size,
+            notional_usdc: fill.price * fill.size,
+            fee_usdc: 0, // SIM mode, no fees
+            fee_shares: 0,
+            order_id: fill.quote_id,
+            batch_id: null,
+            run_id: this.runId,
+            mode: 'SIM',
+            source: 'SIM_FILL'
+          };
+          this.ledgerIngest.ingestFill(ledgerFill);
+        }
+      }
+      console.log(`[Ledger] Ingested ${simFills.filter(f => f && f.filled).length} sim fills`);
+    }
+    
     // Task 5: Write ws_stats.json and open_orders_snapshot.json
     this._writeWsStatsEvidence(cyclePath, cycleId);
     this._writeOpenOrdersSnapshotEvidence(cyclePath, cycleId);
     
     // Task 6: Write market_quality.json
     this._writeMarketQualityEvidence(cyclePath, cycleId);
+    
+    // Module 9: Write ledger evidence artifacts
+    try {
+      // Update ledger store with current cycle ID
+      this.ledgerStore.setCycleId(cycleId);
+      
+      // Process ledger cycle (ingest SIM fills, update positions)
+      const ledgerResults = this.ledgerIngest.processCycle(cycleId);
+      
+      // Write ledger evidence artifacts
+      await this.ledgerStore.writeEvidenceArtifacts(cyclePath);
+      
+      console.log(`[Ledger] Cycle ${cycleId} processed: ${ledgerResults.sim_fills_generated} SIM fills generated`);
+    } catch (error) {
+      console.error(`[Ledger] Error writing evidence artifacts:`, error);
+    }
     
     // Task 7: Write submit-level artifacts (POST-P0 fix)
     this._writeSubmitIntentEvidence(cyclePath, cycleId, drainedIntents);
@@ -1190,10 +1262,19 @@ class MakerLane {
   
   /**
    * Write market_quality.json - Per-token book quality metrics
+   * P0.5: Now includes liquidity proxy (updates per minute)
    */
   _writeMarketQualityEvidence(cyclePath, cycleId) {
     const bookSnapshot = this.bookState;
     const qualityMetrics = [];
+    
+    // Calculate updates per minute from wsStats
+    const wsUptimeMin = this.wsStats.last_message_at 
+      ? (Date.now() - this.startTime) / 60000 
+      : 0;
+    const updatesPerMin = wsUptimeMin > 0 
+      ? Math.round(this.wsStats.messages_l2_updates / wsUptimeMin) 
+      : 0;
     
     for (const tokenId of Object.keys(bookSnapshot)) {
       const book = bookSnapshot[tokenId];
@@ -1203,10 +1284,21 @@ class MakerLane {
       const midPrice = (book.bestBid + book.bestAsk) / 2;
       const spreadBps = spread / midPrice * 10000;
       
+      // P0.5: Include liquidity proxy check
+      const meetsLiquidity = L2_QUALITY.MIN_UPDATES_PER_MIN === 0 || 
+        updatesPerMin >= L2_QUALITY.MIN_UPDATES_PER_MIN;
+      
       const meetsQuality = 
         book.bestBid >= L2_QUALITY.QUOTE_MIN_BID &&
         book.bestAsk <= L2_QUALITY.QUOTE_MAX_ASK &&
-        spread <= L2_QUALITY.QUOTE_MAX_SPREAD;
+        spread <= L2_QUALITY.QUOTE_MAX_SPREAD &&
+        meetsLiquidity;
+      
+      const failReasons = [];
+      if (book.bestBid < L2_QUALITY.QUOTE_MIN_BID) failReasons.push('BID_TOO_LOW');
+      if (book.bestAsk > L2_QUALITY.QUOTE_MAX_ASK) failReasons.push('ASK_TOO_HIGH');
+      if (spread > L2_QUALITY.QUOTE_MAX_SPREAD) failReasons.push('SPREAD_TOO_WIDE');
+      if (!meetsLiquidity) failReasons.push('INSUFFICIENT_LIQUIDITY');
       
       qualityMetrics.push({
         tokenId,
@@ -1216,20 +1308,31 @@ class MakerLane {
         spreadBps: Math.round(spreadBps * 100) / 100,
         midPrice,
         topOfBookSize: book.bestBidSize || 0,
-        meetsQualityThreshold: meetsQuality
+        meetsQualityThreshold: meetsQuality,
+        failReasons: failReasons.length > 0 ? failReasons : null
       });
     }
     
     const summary = {
       timestamp: new Date().toISOString(),
       cycleId,
+      mode: isLiveMode ? 'LIVE' : 'SIM',
       totalTokens: qualityMetrics.length,
       tokensMeetingQuality: qualityMetrics.filter(q => q.meetsQualityThreshold).length,
+      wsHealth: {
+        uptime_min: Math.round(wsUptimeMin * 100) / 100,
+        updates_per_min: updatesPerMin,
+        min_required: L2_QUALITY.MIN_UPDATES_PER_MIN
+      },
       config: L2_QUALITY,
       tokens: qualityMetrics
     };
     
     fs.writeFileSync(path.join(cyclePath, 'market_quality.json'), JSON.stringify(summary, null, 2));
+    
+    // Module 9: Write ledger evidence per cycle
+    this.ledgerStore.setCycleId(cycleId);
+    this.ledgerStore.writeEvidence(cyclePath);
   }
 }
 
