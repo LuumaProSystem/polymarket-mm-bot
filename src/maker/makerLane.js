@@ -699,20 +699,40 @@ class MakerLane {
     this._writeRateLimitEvidence(cyclePath, cycleId);
     this._writeTimingEvidence(cyclePath, cycleId, loopStartTime);
     
-    // Reconciliation
-    await this.reconciliation();
+    // Reconciliation - fail-closed: if reconciliation returns false (trading paused), skip submit
+    const reconciliationOk = await this.reconciliation();
+    if (!reconciliationOk) {
+      console.warn('[MakerLane] ⛔ SUBMIT BLOCKED - Reconciliation failed (fail-closed)');
+      // Write blocked submit result
+      const fs = require('fs');
+      const blockedPath = path.join(cyclePath, 'submit_result.json');
+      fs.writeFileSync(blockedPath, JSON.stringify({
+        timestamp: new Date().toISOString(),
+        cycleId,
+        blocked: true,
+        blocked_source: 'RECON_MISMATCH_FAIL_CLOSED',
+        blocked_reason: 'Reconciliation mismatch detected - trading paused',
+        orders_submitted: 0
+      }, null, 2));
+      return; // Exit early - do not submit
+    }
     
-    console.log(`🔄 Cycle ${this.loopCount}: ${quoteIntents.length} quotes, ${allowedQuotes.length} allowed, ${ordersSubmitted.length} submitted`);
+    console.log(`🔄 Cycle ${cycleId}: ${quoteIntents.length} quotes, ${allowedQuotes.length} allowed, ${ordersSubmitted.length} submitted`);
   }
   
   async reconciliation() {
     console.log('🔍 Reconciliation check...');
     
     // Module 9.7: Run reconciliation with fail-closed semantics
+    // Check for test mismatch mode (for deterministic fail-closed proof)
+    const testMismatch = process.env.TEST_MISMATCH === 'true';
+    
     const externalState = {
-      cashBalance: 100, // Default bankroll
-      openOrders: [], // Would fetch from CLOB in live mode
-      timestamp: new Date().toISOString()
+      cashBalance: testMismatch ? 99999 : 100, // Force mismatch if test mode
+      openOrders: [],
+      timestamp: new Date().toISOString(),
+      // Force position mismatch in test mode
+      positions: testMismatch ? [{ market_id: 'test_market', token_id: 'test_token', shares_total: 99999 }] : []
     };
     
     const reconResult = this.ledgerStore.reconcile(externalState, 'INCREMENTAL');
