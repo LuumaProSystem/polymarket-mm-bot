@@ -797,16 +797,33 @@ class MakerLane {
     if (!reconciliationOk) {
       console.warn('[MakerLane] ⛔ SUBMIT BLOCKED - Reconciliation failed (fail-closed)');
       
-      // Module 13: Record reconciliation failure
+      // Module 13: Record reconciliation failure (may trip circuit breaker)
       this.monitoring.recordReconciliationFailure('RECON_MISMATCH');
       
-      // Write blocked submit result
+      // Module 13: Determine final blocked_source with proper precedence
+      // Priority: Kill Switch > Circuit Breaker > Reconciliation Fail-Closed
+      const killSwitchActive = this.monitoring.state.kill_switch_state === 'ACTIVE';
+      const cbTripped = this.monitoring.state.circuit_breaker_state === 'TRIPPED';
+      
+      let finalBlockedSource = 'RECON_MISMATCH_FAIL_CLOSED';
+      let underlyingCause = 'RECON_MISMATCH_FAIL_CLOSED';
+      
+      if (killSwitchActive) {
+        finalBlockedSource = 'KILL_SWITCH';
+        underlyingCause = 'RECON_MISMATCH_FAIL_CLOSED';
+      } else if (cbTripped) {
+        finalBlockedSource = 'CIRCUIT_BREAKER';
+        underlyingCause = 'RECON_MISMATCH_FAIL_CLOSED';
+      }
+      
+      // Write blocked submit result with proper precedence
       const blockedPath = path.join(cyclePath, 'submit_result.json');
       fs.writeFileSync(blockedPath, JSON.stringify({
         timestamp: new Date().toISOString(),
         cycleId,
         blocked: true,
-        blocked_source: 'RECON_MISMATCH_FAIL_CLOSED',
+        blocked_source: finalBlockedSource,
+        blocked_underlying: underlyingCause,
         blocked_reason: 'Reconciliation mismatch detected - trading paused',
         orders_submitted: 0,
         monitoring_state: this.monitoring.getStatus()

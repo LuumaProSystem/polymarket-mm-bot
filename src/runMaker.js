@@ -174,6 +174,12 @@ async function main() {
       LIVE_MODE: process.env.LIVE_MODE === 'true',
       DRY_SIGN: process.env.DRY_SIGN === 'true',
       TEST_MISMATCH: process.env.TEST_MISMATCH === 'true',
+      // Module 13: Safety controls
+      KILL_SWITCH: process.env.KILL_SWITCH === 'true',
+      KILL_SWITCH_REASON: process.env.KILL_SWITCH_REASON || null,
+      CIRCUIT_BREAKER_THRESHOLD: parseInt(process.env.CIRCUIT_BREAKER_THRESHOLD) || 3,
+      CIRCUIT_BREAKER_RECON_WEIGHT: parseInt(process.env.CIRCUIT_BREAKER_RECON_WEIGHT) || 2,
+      CIRCUIT_BREAKER_SUBMIT_WEIGHT: parseInt(process.env.CIRCUIT_BREAKER_SUBMIT_WEIGHT) || 1,
       commit_hash: gitCommitHash,
       timestamp: new Date().toISOString(),
       strategy_name: 'MakerLane_v2',
