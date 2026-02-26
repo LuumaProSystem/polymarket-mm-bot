@@ -160,12 +160,21 @@ async function main() {
     }
     
     // Day 3: Run Configuration Capture (for --once mode)
+    // Get actual git commit hash
+    let gitCommitHash = 'unknown';
+    try {
+      const { execSync } = require('child_process');
+      gitCommitHash = execSync('git rev-parse HEAD', { cwd: __dirname + '/..', encoding: 'utf8' }).trim();
+    } catch (e) {
+      console.log('[Day3] Warning: Could not get git commit hash:', e.message);
+    }
+    
     const runConfig = {
       SIM_MODE: process.env.SIM_MODE === 'true',
       LIVE_MODE: process.env.LIVE_MODE === 'true',
       DRY_SIGN: process.env.DRY_SIGN === 'true',
       TEST_MISMATCH: process.env.TEST_MISMATCH === 'true',
-      commit_hash: 'local',
+      commit_hash: gitCommitHash,
       timestamp: new Date().toISOString(),
       strategy_name: 'MakerLane_v2',
       truth_source_selected: process.env.LIVE_MODE === 'true' ? 'LIVE' : 'SIM'
