@@ -1,0 +1,4674 @@
+Polymarket Bot​
+​
+
+Module 1 — Canonical Truth Set +
+Source-of-Truth Hierarchy + Fusion Model
+1) Canonical Truth Set (what is true in this build)
+1.1 What we are building
+A production-grade Polymarket arbitrage system operated via OpenClaw (one Gateway,
+multi-agent) that:
+●​
+●​
+●​
+●​
+●​
+●​
+●​
+
+Ingests markets + orderbooks (Gamma + WS)
+Maintains an in-memory book state
+Detects Tier-1 intra-market parity dislocations
+Optionally runs Tier-2 semantic + combinatorial detection
+Executes on Polymarket CLOB with strict risk controls
+Produces evidence bundles for backtesting + postmortems
+Runs 24/7 on cloud infrastructure, with remote ops via OpenClaw
+
+This dossier is the only canonical spec going forward (no add-ons).
+
+1.2 Platform truths (OpenClaw)
+●​ Node is the recommended runtime for OpenClaw; Bun is not recommended for the
+Gateway due to messaging bugs.
+●​ We are using one Gateway, with multiple agents inside it (each agent has its own
+workspace/agentDir isolation later). (This is the architecture you chose; the OpenClaw
+platform doc supports the Gateway as the central spine.)
+
+1.3 Polymarket execution truths (CLOB)
+From your bot doc:
+●​ CLOB host: https://clob.polymarket.com
+
+●​ Chain: Polygon mainnet (chain_id = 137)
+●​ Auth pattern: create/derive API key, then initialize the trading client with creds (this
+avoids auth pitfalls).
+We treat CLOB API semantics as authoritative for execution.
+
+1.4 “Math guide” truths (useful, but not execution-authoritative)
+The math guide is useful for:
+●​ Arbitrage taxonomy (intra-market, inter-market/semantic, cross-platform)
+●​ Emphasis on fees/slippage/execution killing naive arb
+●​ Tier-2 detection ideas: semantic matching + integer programming
+But it is not authoritative for microstructure descriptions (it frames “liquidity comes from
+AMMs,” which conflicts with our CLOB-first execution model).
+
+2) Source-of-Truth hierarchy (SOT)
+SOT-0 (Hard Truth) — “What defines reality”
+1.​ Polymarket official CLOB + Gamma docs (and your Poly bot.pdf excerpts)​
+Execution semantics, host/chain, auth steps, order parameters.
+2.​ OpenClaw official docs (Platforms/Tools/Providers/Gateway/Ops)​
+Agent isolation model, runtime requirements, skill gating, auth profile behavior.
+3.​ Our Evidence Bundles (recorded market snapshots + orders + fills + logs)​
+This is the “proof before narrative” layer used to validate backtests and live behavior.
+
+SOT-1 (Soft Truth) — “Useful but not binding”
+●​ The “math guide” and similar articles are idea sources (taxonomy, risk reminders,
+research pointers), not execution specifications.
+
+3) Fusion Model: CLOB execution + economic invariants
+3.1 Why we fuse at all
+The correct “maximize” combination is:
+
+●​ CLOB for execution (real fill mechanics, spreads, partial fills, cancel/replace)
+●​ Economic invariants for modeling (binary parity expectations, conservative bounds,
+settlement intuition)
+This yields:
+●​ better signal quality than “orderbook-only heuristics”
+●​ safer risk bounding than “article-only AMM talk”
+
+3.2 Tier-0 invariant (binary parity expectation)
+For a binary market, the guide’s core heuristic is:
+●​ YES + NO should be near 1, and deviations can imply opportunity
+●​ But only after fees/slippage/execution risk are included
+Important: We treat this as a detection heuristic—not a guarantee.
+
+3.3 Detection taxonomy (canonical)
+We adopt the guide’s taxonomy as our canonical naming:
+●​ Tier-1 Intra-market parity arb (YES + NO ≠ 1)
+●​ Tier-2A Semantic arb (linked/overlapping propositions mispriced)
+●​ Tier-2B Combinatorial arb (constraints over outcome trees; integer programming)
+Cross-platform arb exists conceptually, but we will treat it as an optional extension later (out of
+scope for early modules).
+
+4) Canonical execution + ops rules (Module-1 lock)
+4.1 OpenClaw runtime + install doctrine
+●​ Gateway runtime: Node (not Bun).
+●​ Supported Gateway service install methods include wizard and direct install flows (we’ll
+implement in Module 3).
+
+4.2 OpenClaw “tools/skills” doctrine (important for later modules)
+Skills can be load-gated by required bins/env/config, and sandboxed agents require the binary
+inside the container as well. This becomes critical when we add trading SDKs and any CLI
+tools.
+
+4.3 Provider fallback doctrine (your chosen stance)
+OpenClaw can pin auth profiles per session and rotate on failures; if you explicitly pin a profile, it
+fails over to model fallbacks instead of switching profiles. We will configure controlled fallbacks
+(Codex / Gemini Pro 3 / Opus) and add a Model-Drift Guard in the risk layer.
+
+5) Scope boundaries for the entire dossier (so it stays
+canonical)
+In scope (this build)
+●​ CLOB-first bot: market data → edge → execution → ledger → evidence → backtest →
+deploy
+●​ Tier-2 detection packs (semantic + integer programming) as optional modules
+●​ Remote ops via OpenClaw Gateway and controlled tool surfaces
+
+Out of scope (explicitly)
+●​ Any “guaranteed profit” claims
+●​ Any assumption that a guide’s AMM language defines current Polymarket execution
+●​ Any exploitative behavior (front-running, manipulation). We only do standard market
+interaction.
+
+6) Acceptance criteria for Module 1 (definition of “done”)
+Module 1 is complete when the system has:
+1.​ a single SOT hierarchy
+2.​ a single fused microstructure model
+3.​ a locked taxonomy + scope boundaries
+4.​ hard constraints for OpenClaw runtime and Polymarket host/chain/auth assumptions
+You now have that.
+
+●​ Repo: polyclaw-desk
+●​ Codename: LATCHMARKET
+
+Module 2 — System Architecture Overview
+(services, repos, OpenClaw agent
+topology, data flows)
+According to your OpenClaw Gateway/Ops docs (one Gateway + multi-agent), Tools/Providers
+docs (tool gating + fallback behavior), and your Polymarket bot docs (CLOB client
+auth/host/chain), the architecture below is the canonical production spine.
+
+2.1 Top-level system diagram (canonical)
+Control plane vs trading plane
+Control Plane (OpenClaw)
+●​
+●​
+●​
+●​
+
+OpenClaw Gateway (Node runtime)
+Multi-agent orchestration inside the Gateway
+WS control channel for operator UI + agent sessions
+Minimal hooks for “pause / resume / status / emergency”
+
+Trading Plane (Polymarket)
+●​
+●​
+●​
+●​
+
+Gamma (market metadata)
+WS (orderbook/trades/events)
+CLOB HTTP (orders, cancels, fills, balances)
+Wallet/keys for signing and auth
+
+2.2 Repository layout (monorepo, one source of truth)
+Repo root: <REPO_NAME>/
+polyclaw-desk/
+README.md
+
+ops/
+runbooks/
+00_sot.md
+01_install_openclaw.md
+02_gateway_ops.md
+03_wallet_ops.md
+04_incident_response.md
+configs/
+gateway.yml
+agents.yml
+env.example
+openclaw/
+gateway/
+hooks/
+policies/
+routers/
+agents/
+chief/
+
+# Orchestrator ("Desk Chief")
+
+data/
+
+# Market ingestion
+
+edge/
+
+# Edge detection (Tier-1 + Tier-2 optional)
+
+exec/
+
+# Order execution
+
+risk/
+
+# Risk + circuit breaker
+
+ledger/
+
+# PnL ledger + reconciliation
+
+backtest/
+
+# Replay harness
+
+obs/
+
+# Observability + evidence bundler
+
+services/
+api/
+worker/
+
+# Optional: internal API (FastAPI/Express) for dashboards
+# Stateless workers for backtests/replays
+
+packages/
+core/
+
+# Shared types + schemas (market_id/token_id, order structs)
+
+adapters/
+polymarket/
+storage/
+
+# CLOB/Gamma/ws clients
+# S3/local adapters
+
+data/
+evidence/
+
+# Evidence bundles (compressed, immutable)
+
+snapshots/
+
+# Optional: rolling book snapshots
+
+scripts/
+dev/
+prod/
+
+Key decision: one repo, but each OpenClaw agent has its own agentDir/workspace (logical
+isolation) even though the code lives in one repo. The Gateway supports per-agent workspace
+and agentDir in agents.list[].
+
+2.3 Services (runtime components)
+Required (MVP production)
+1.​ OpenClaw Gateway (Node runtime)
+○​ Hosts sessions, routes tools, manages sub-agents
+○​ Provides WS control plane
+2.​ Polymarket Adapters
+
+○​ Gamma adapter (metadata + markets list)
+○​ WS adapter (book updates)
+○​ CLOB adapter (orders/fills/balances)
+3.​ State stores
+○​ In-memory book state (hot)
+○​ Append-only evidence log (warm)
+○​ Ledger database/file store (cold)
+4.​ Ops glue
+○​ Kill switch (hard stop)
+○​ Circuit breaker (auto stop on error spikes)
+
+Optional (recommended after MVP)
+●​ S3 evidence store + immutable bundle signing
+●​ Internal dashboard API (read-only) for status panels
+●​ Postgres for ledger + analytics
+
+2.4 OpenClaw agent topology (the “desk”)
+We run one gateway with these agents inside it. Each agent has:
+●​ its own agentDir (auth profiles, memory, policies)
+●​ its own workspace (can be same repo path with different working subpaths)
+●​ restricted tool permissions (deny-by-default, allowlists)​
+OpenClaw supports per-agent overrides in agents.list[] for this isolation.
+
+Canonical agents (production roles)
+1.​ DESK-CHIEF (orchestrator)
+○​ Owns state machine, routing, approvals, “go/no-go”
+○​ Only agent allowed to arm/disarm trading
+2.​ DATA (market ingestion)
+○​ Gamma polling + WS subscription
+○​ Maintains BookState in memory
+○​ Emits snapshots to Evidence
+3.​ EDGE (signal/edge engine)
+○​ Tier-1 parity detection (YES+NO dislocation)
+○​ Tier-2 optional packs (semantic / combinatorial) later
+○​ Produces “CandidateTrades”
+4.​ EXEC (execution)
+○​ Converts CandidateTrade → order plan
+○​ Submits via CLOB adapter
+
+○​ Handles cancels/retries
+5.​ RISK (risk + kill switch)
+○​ Position sizing, exposure caps
+○​ Circuit breaker (error-rate, model drift)
+○​ Hard kill switch authority
+6.​ LEDGER (PnL + reconciliation)
+○​ Realized/unrealized PnL keyed by market_id + token_id
+○​ Reconciles fills vs book vs balances
+7.​ BACKTEST (replay harness)
+○​ Replays evidence bundles to simulate fills and PnL
+8.​ OBS (observability + evidence bundler)
+○​ Normalizes run traces
+○​ Packages Evidence Bundles (for backtest + audits)
+Why this is correct: it matches the “separate concerns” doctrine you wanted (signal vs risk vs
+execution separation), and it maps cleanly to OpenClaw’s multi-agent model.
+
+2.5 Data flow (end-to-end)
+Flow A — Live trading loop (canonical)
+1.​ DATA pulls markets (Gamma) → subscribes to WS channels
+2.​ DATA maintains:
+○​ BookState[market_id] (best bid/ask + depth)
+○​ optional TradesTape (recent prints)
+3.​ DATA emits:
+○​ BookTick events → EDGE
+○​ periodic BookSnapshot → OBS evidence
+4.​ EDGE computes opportunities:
+○​ Tier-1 parity check
+○​ Applies FeeModel plug-in (later modules)
+○​ Emits CandidateTrade
+5.​ RISK evaluates CandidateTrade:
+○​ exposure checks
+○​ sizing
+○​ circuit breaker status
+○​ returns TradeApproval (APPROVE/REJECT/HOLD)
+6.​ EXEC executes approved trades:
+○​ builds order(s)
+○​ submits to CLOB
+○​ monitors fills
+
+○​ reports results
+7.​ LEDGER records:
+○​ fills → positions → PnL
+○​ reconciliation checkpoints
+8.​ OBS bundles:
+○​ inputs (market data slice)
+○​ outputs (orders, fills, decisions)
+○​ trace timeline​
+→ Evidence Bundle stored to data/evidence/
+
+Flow B — Replay backtest
+1.​ BACKTEST selects Evidence Bundle(s)
+2.​ Replays BookTicks in time order
+3.​ Runs EDGE + RISK + EXEC in “sim mode”
+4.​ Produces:
+○​ simulated fills (configurable assumptions)
+○​ PnL curve
+○​ error stats
+5.​ Outputs report + “what changed” diffs
+
+2.6 Trust boundaries + permissions (high-level)
+OpenClaw tool gating is deny-first and supports group allowlists; denies always win.
+Canonical rule set:
+●​ Only DESK-CHIEF can:
+○​ arm/disarm trading
+○​ change risk limits
+○​ approve a kill switch reset
+●​ EXEC can submit/cancel orders but cannot change risk limits
+●​ RISK can trigger kill switch but cannot place orders
+●​ DATA can read market data but cannot place orders
+●​ LEDGER/OBS are write-only to evidence/ledger stores
+
+2.7 Module 2 acceptance criteria
+Module 2 is complete when we have:
+
+1.​ Canonical repo structure
+2.​ Canonical agent roster + responsibilities
+3.​ Canonical live loop + replay loop data flows
+4.​ Explicit trust boundaries aligned to OpenClaw tool gating model
+Done.
+
+According to documents from Feb 21, 2026 (OpenClaw Platforms / Gateway & Ops / Tools /
+Providers) plus your Poly bot.pdf excerpts, here is Module 3 as the canonical, build-from-zero
+environment setup for polyclaw-desk / codename LATCHMARKET.
+
+Module 3 — Environment Setup
+(cloud-native), keys, secrets, OpenClaw
+agentDir isolation, auth profiles
+3.0 Hard decisions locked (canonical)
+●​
+●​
+●​
+●​
+
+One OpenClaw Gateway, multi-agent inside it (per your decision).
+Gateway runtime: Node (not Bun) — treat as production requirement.
+Gateway auth: token mode (best default; fail-closed) with optional Tailscale networking.
+Ops surface: WS for control + minimal hooks; do not expand HTTP tool power unless
+needed. (Gateway supports explicit HTTP tool allow/deny.)
+●​ Provider fallback: allowed, but constrained to your set (Codex / Gemini Pro 3 / Opus).
+We implement “Model Drift Guard” later in Risk/Obs. (Provider session stickiness +
+fallback rules are in Providers doc.)
+
+3.1 Cloud-native host (minimal baseline)
+Goal: a single always-on Linux VM (or container host) running:
+●​
+●​
+●​
+●​
+
+OpenClaw Gateway (Node)
+polyclaw-desk repo
+your runtime dependencies (Python/Node)
+persistent disk for:
+
+○​
+○​
+○​
+○​
+
+OpenClaw state (~/.openclaw)
+agentDirs
+evidence bundles
+ledger store
+
+Minimum host requirements
+●​ CPU: 2 vCPU (4 preferred)
+●​ RAM: 4GB (8 preferred if doing semantic/ML later)
+●​ Disk: 40GB+ SSD
+(We’ll keep infra generic; you can use AWS/Lightsail/DigitalOcean/etc.)
+
+3.2 Repo + directory standard (canonical)
+We standardize paths to prevent “where is my workspace?” failures.
+
+3.2.1 Paths
+●​ Repo root: /srv/polyclaw-desk
+●​ OpenClaw global state: /srv/.openclaw (symlink to a real persistent volume)
+●​ Evidence: /srv/polyclaw-desk/data/evidence
+●​ Ledger: /srv/polyclaw-desk/data/ledger
+
+3.2.2 Agent directories (agentDir isolation)
+Rule: each agent has its own agentDir so its:
+●​
+●​
+●​
+●​
+
+auth profiles
+session transcripts
+local memory
+tool policies​
+are isolated.
+
+OpenClaw stores provider secrets per agent in:​
+~/.openclaw/agents/<agentId>/agent/auth-profiles.json.
+So we’ll map:
+●​ LATCHMARKET-chief → /srv/.openclaw/agents/LATCHMARKET-chief
+●​ LATCHMARKET-data → /srv/.openclaw/agents/LATCHMARKET-data
+●​ LATCHMARKET-edge → /srv/.openclaw/agents/LATCHMARKET-edge
+
+●​ LATCHMARKET-exec → /srv/.openclaw/agents/LATCHMARKET-exec
+●​ LATCHMARKET-risk → /srv/.openclaw/agents/LATCHMARKET-risk
+●​ LATCHMARKET-ledger → /srv/.openclaw/agents/LATCHMARKET-ledger
+●​ LATCHMARKET-backtest → /srv/.openclaw/agents/LATCHMARKET-backtest
+●​ LATCHMARKET-obs → /srv/.openclaw/agents/LATCHMARKET-obs
+
+3.3 Gateway configuration (token auth + loopback bind +
+optional Tailscale)
+3.3.1 Canonical gateway settings
+From Gateway & Ops doc, the canonical pattern is:
+●​ gateway.mode: local
+●​ gateway.port: 18789
+●​ gateway.bind: loopback
+●​ gateway.auth.mode: token
+●​ gateway.auth.token: <secret>
+●​ gateway.auth.rateLimit: ...
+●​ gateway.tailscale.mode: off|serve|funnel (we start with off; use Tailscale at
+the network layer first)
+Canonical config snippet (you will implement in ops/configs/gateway.yml):
+●​ Use token auth
+●​ Keep bind loopback
+●​ Keep control UI enabled
+(You’ll wire exact files in Module 14, but the settings are locked now.)
+
+3.3.2 Why we default to loopback bind
+Gateway incident response guidance explicitly recommends:
+●​ “Close exposure: set gateway.bind: "loopback" … until you understand what
+happened.”
+So loopback is your default security posture; remote reach comes from a private network
+overlay (Tailscale/SSH tunnel), not public bind.
+
+3.4 Tool policy model (deny-first + groups)
+This matters because you’re running a trading system. Your default should be “safe and boring.”
+
+3.4.1 Tool group shorthands you will use
+OpenClaw defines tool group expansions including:
+●​ group:runtime → exec/bash/process
+●​ group:fs → read/write/edit/apply_patch
+●​ group:sessions → sessions_list/history/send/spawn/status
+●​ group:nodes, group:ui, etc.
+
+3.4.2 Tool restriction precedence (how policies actually apply)
+Tool filtering order includes:
+●​
+●​
+●​
+●​
+●​
+
+global tool profile
+provider tool policy
+agent-specific allow/deny
+sandbox tool policy
+subagent tool policy​
+…and earlier denies cannot be granted back later.
+
+Canonical policy stance for LATCHMARKET
+●​ chief: may use group:sessions, minimal group:fs (read-only by default), no exec
+unless elevated mode is explicitly enabled.
+●​ exec: no filesystem write, no session tools; may call only trading adapter tools (we’ll
+implement as code modules, not OpenClaw “tools”).
+●​ risk: can trigger kill switch via hook/event (later), no orders.
+●​ data/edge/obs/ledger/backtest: read-only FS, no exec, no session spawning.
+You’ll implement exact allow/deny lists in Module 13 (Monitoring) and Module 14 (Ops).
+
+3.5 Provider auth profiles + controlled fallback (Codex /
+Gemini Pro 3 / Opus)
+
+3.5.1 Where secrets live (authoritative)
+Secrets are stored per agent at:​
+~/.openclaw/agents/<agentId>/agent/auth-profiles.json (legacy path exists,
+ignore).
+
+3.5.2 Rotation + stickiness rules (what will happen at runtime)
+●​ OpenClaw pins an auth profile per session (cache-friendly) and reuses it until
+reset/compaction/cooldown.
+●​ It fails over in two stages:
+1.​ rotate profiles within provider
+2.​ then model fallback to next model in configuration.
+Canonical rule for this bot
+●​ We allow model fallback but restrict the model list to your chosen fallbacks.
+●​ We will treat any model change during “armed trading” as a risk event (Model Drift
+Guard). This gets implemented later.
+
+3.6 Polymarket credentials + signature modes (what you
+actually need)
+3.6.1 CLOB host + chain id (locked)
+●​ host = https://clob.polymarket.com
+●​ chain_id = 137 (Polygon mainnet)
+
+3.6.2 Client initialization pattern (must follow)
+Your Poly bot doc shows the correct flow:
+1.​ Initialize a temporary client with private key
+2.​ Call create_or_derive_api_key()
+3.​ Initialize the trading client with creds=api_creds
+This is canonical—do not skip.
+
+3.6.3 Funding/trading identity modes (pick one later, but structure now)
+Your doc shows 3 modes:
+
+●​ Proxy + email/magic (signature_type=1)
+●​ Proxy + browser wallet (signature_type=2)
+●​ Direct EOA (signature_type not specified)
+Canonical stance for environment setup:​
+We will implement the system to support proxy + browser wallet and EOA direct, but we will
+not decide which is “live” until Module 4 (Wallet Ops).
+
+3.7 Secrets inventory (what must exist before anything
+runs)
+3.7.1 OpenClaw secrets
+●​ OPENCLAW_GATEWAY_TOKEN (or config gateway.auth.token)
+●​ Per-agent provider secrets in auth-profiles.json (Codex/Gemini/Opus per your
+choices)
+
+3.7.2 Polymarket secrets
+●​ PRIVATE_KEY (for the trading signer)
+●​ Derived API creds (apiKey/secret/passphrase) created via
+create_or_derive_api_key() and stored securely (we’ll store them in an encrypted
+secret store later; for MVP, vault file with strict perms).
+
+3.7.3 Optional builder creds (only if you need builder methods)
+Your doc shows builder config credentials:
+●​ POLY_BUILDER_API_KEY
+●​ POLY_BUILDER_SECRET
+●​ POLY_BUILDER_PASSPHRASE
+Canonical stance: not required for MVP trading; keep as optional.
+
+3.8 Install + bring-up sequence (cloud-native, in order)
+Step 0 — Create directories
+
+●​ /srv/polyclaw-desk
+●​ /srv/.openclaw
+●​ /srv/polyclaw-desk/data/{evidence,ledger}
+
+Step 1 — Install OpenClaw Gateway via supported service workflow
+Platforms doc indicates install flows including:
+●​
+●​
+●​
+●​
+
+onboarding install-daemon
+gateway install
+configure
+doctor repair/migrate
+
+Canonical requirement: after install, run doctor to ensure:
+●​ runtime is Node
+●​ gateway auth token exists
+●​ service is healthy​
+Doctor explicitly warns if gateway runs on Bun or a version-managed Node path and
+offers migration; it also can generate gateway token.
+
+Step 2 — Configure gateway auth (token) + bind (loopback)
+Use the Gateway config pattern shown in docs; keep bind: loopback, auth.mode: token.
+
+Step 3 — Create the multi-agent list + agentDir isolation
+Put all LATCHMARKET agents under the one gateway agents.list[] (Module 14 will drop
+the exact file).
+
+Step 4 — Provider auth per agent
+Auth is per agent; “new agents don’t inherit the main agent’s keys.”
+So you will:
+●​ authenticate each agent (or copy the same provider profiles into each agent’s
+auth-profiles.json if you want uniformity—still separate files)
+
+Step 5 — Polymarket credentials
+●​ load PRIVATE_KEY
+●​ run create_or_derive_api_key()
+●​ store API creds securely
+
+●​ validate you can fetch a market and place a tiny test order (later module)
+
+3.9 Acceptance criteria for Module 3 (definition of
+“ready”)
+You are “environment-ready” when:
+1.​ Gateway running under Node (not Bun) and healthy per doctor warnings/health checks.
+2.​ Gateway is token-authenticated and bound to loopback.
+3.​ All LATCHMARKET agents exist with isolated agentDirs and can load provider auth
+profiles.
+4.​ Polymarket client can successfully create_or_derive_api_key() using your
+PRIVATE_KEY.
+
+According to documents from Feb 21, 2026 (your Polymarket bot doc + OpenClaw
+Gateway/Ops/Providers docs) and current Polymarket documentation/help pages, Proxy wallet
+is the correct choice for your setup if you’re using a Polymarket.com account (your
+funds/positions live in a proxy wallet; signature type 1 or 2). (Polymarket Documentation)
+Below is Module 4 (vUltraMax runbook) as the canonical operating procedure.
+
+Module 4 — Wallet Ops Runbook (deposit,
+withdrawal, safety, funding checklist)
+4.1 Decision lock: Proxy vs EOA
+Canonical choice: Proxy wallet
+Use Proxy wallet because:
+●​ Polymarket.com accounts hold funds/positions in a proxy wallet (not your EOA), and
+official quickstart explicitly says to use signature type 1 or 2 in that case. (Polymarket
+Documentation)
+
+●​ Proxy wallets enable gas-relayed UX (gasless relayer) vs EOA which must pay gas
+(POL). (Polymarket Documentation)
+
+When EOA is better (not your default)
+Only use EOA if you want a totally standalone wallet that never touches Polymarket.com proxy
+infrastructure and you accept:
+●​ self-paid gas
+●​ separate wallet funding/exposure
+●​ more operational friction​
+(We keep it as a future option, not your MVP.)
+
+4.2 Proxy wallet types + what you should pick
+Polymarket defines signature types (developer docs): (Polymarket Documentation)
+●​ EOA (0): standard wallet (pays its own gas)
+●​ POLY_PROXY (1): for users who logged in via Magic Link/Google and exported PK
+●​ GNOSIS_SAFE proxy (2): “most common”; use for most new/returning users
+Canonical guidance
+●​ If your Polymarket account shows a proxy wallet address in the UI (common): you will
+most likely use type 2. (Polymarket Documentation)
+●​ If you’re specifically on Magic Link/Google and exporting/importing PK: you may use
+type 1. (Polymarket Documentation)
+Important operational truth
+●​ The wallet address displayed to the user on Polymarket.com is the proxy wallet
+and that address should be treated as the funder (where collateral lives). (Polymarket
+Documentation)
+
+4.3 Funding primitives (what you are actually moving)
+Collateral standard
+Polymarket uses USDC.e (bridged USDC) on Polygon as collateral for trading. (Polymarket
+Documentation)
+
+USDC vs USDC.e (critical)
+●​ You can deposit USDC (native) or USDC.e (bridged).
+●​ If you deposit native USDC, Polymarket may prompt you to “activate funds” which
+swaps it to USDC.e via a low-fee Uniswap pool. (Polymarket Documentation)
+Canonical preference
+●​ If you’re unsure: deposit via Polymarket’s deposit UI flow and follow the “token +
+network” prompts (it prevents wrong-chain deposits). (Polymarket Help Center)
+
+4.4 Deposit runbook (UI-first, safest)
+Deposit checklist (pre-flight)
+1.​ Confirm you’re viewing the proxy wallet address in Polymarket UI (this is your “account
+wallet”). (Polymarket Documentation)
+2.​ Decide deposit method:
+○​ Transfer crypto (from exchange/wallet)
+○​ Cross-chain bridge (if coming from other chains)
+3.​ Decide asset:
+○​ USDC.e (Polygon) or
+○​ USDC (then activate to USDC.e)
+
+UI deposit steps (canonical)
+Polymarket Help Center flow: (Polymarket Help Center)
+1.​ Click Deposit
+2.​ Select deposit method (e.g., Transfer Crypto)
+3.​ Choose token + network (chain)
+4.​ Copy the deposit address
+5.​ Send the minimum required amount
+6.​ After confirmations, refresh → funds appear in balance
+
+Cross-chain deposits (developer “Bridge overview” truth)
+If depositing from Ethereum/Solana/Bitcoin/other chains, Polymarket Bridge can auto-convert to
+USDC.e on Polygon and credit your wallet. (Polymarket Documentation)
+
+Safety rules (deposit)
+
+●​ Always test with a small amount first (especially if using a new chain/token route).
+●​ Double-check network/chain and address; wrong-chain sends can be unrecoverable
+(Polymarket warns about this on deposit help pages). (Polymarket Documentation)
+
+4.5 Withdrawal runbook (UI + Bridge API model)
+Withdrawal truth (what happens)
+Polymarket docs: withdrawing USDC.e is swapped through Uniswap v3 pool to USDC in
+some flows, and the user experience is designed to be simple. (Polymarket Documentation)
+
+API/bridge withdrawal flow (for the bot’s “ops brain” understanding)
+Polymarket “Withdraw” (bridge) page defines the canonical sequence: (Polymarket
+Documentation)
+1.​ Check supported assets (/supported-assets)
+2.​ Get a quote (POST /quote)
+3.​ Create withdrawal addresses (POST /withdraw)
+4.​ Send USDC.e to the provided deposit address
+5.​ Track status (/status/{address})
+Operational warning
+●​ Some endpoints warn not to pre-generate withdrawal addresses (generate when you
+intend to execute). (Polymarket Documentation)
+
+UI withdrawal steps (operator version)
+(Exact UI varies, but the invariant is consistent)
+1.​ Click Withdraw
+2.​ Choose destination chain/token (or your preferred withdrawal route)
+3.​ Confirm amount + destination address
+4.​ Confirm swap/bridge details if shown
+5.​ Submit and monitor status
+
+4.6 Bot-facing wallet model (what the system assumes)
+
+Identity objects (canonical)
+●​ Owner account: the signer/controller identity (what your bot holds: key material)
+●​ Proxy wallet (“funder”): the address that actually holds USDC.e + ERC-1155 positions
+for your Polymarket.com account (Polymarket Documentation)
+
+CLOB client initialization constraint (must follow)
+Your Poly bot doc explicitly shows:
+●​ create/derive API creds
+●​ initialize ClobClient with signature_type (and in your codebase we’ll set it to 1 or
+2 for proxy)
+
+4.7 Safety & controls (wallet-level)
+“Do not lose money” guardrails (canonical)
+1.​ Address verification rule
+○​ Any new deposit/withdraw address route requires a “small test” transfer first.
+2.​ Chain/network lock
+○​ Only approved chains/tokens are permitted in the runbook (everything else
+blocked at the ops layer).
+3.​ Withdrawal throttle
+○​ Withdrawals only allowed when bot is DISARMED (kill switch not active) to
+prevent “trade + withdraw” race conditions.
+4.​ Evidence bundle requirement
+○​ Every deposit/withdraw action emits an Evidence Bundle entry (timestamp, chain,
+address, tx hash, amount).
+
+4.8 What you need to do right now (single action)
+To proceed cleanly into Modules 5–7, you need to identify which proxy type you are:
+
+How to confirm (fast)
+1.​ Open Polymarket.com → profile/wallet area and locate the wallet address shown (proxy
+wallet). (Polymarket Documentation)
+2.​ In our bot configuration:
+
+○​ start with signature type 2 (most common proxy wallet) (Polymarket
+Documentation)
+○​ if auth fails and your account is Magic Link/Google key-export flow, switch to type
+1 (Polymarket Documentation)
+If you paste what login method you used (email+password vs Magic link vs Google) I can lock it
+deterministically, but it’s not required to continue.
+
+Module 4 acc“done” when:
+1.​ Proxy wallet choice is locked and understood (type 1 vs 2 planned)
+2.​ Deposit flow is defined (USDC/USDC.e + activation concept)
+3.​ Withdrawal flow is defined (UI and bridge-API mental model)
+4.​ Safety rules are explicit and enforceable
+Done.
+
+Yes—a combination is the smartest. Do it as “Anchor + Dynamic”.
+
+Why it’s smart (and when it isn’t)
+
+✅ Smart because it solves two failure modes at once
+1.​ Liquidity drift: dynamic selector keeps you pointed at the highest-volume parity
+surfaces right now.
+2.​ Operational stability: anchors prevent the bot from “chasing noise” when the
+leaderboard reshuffles or API hiccups.
+
+⚠️ Not smart only if…
+
+You allow dynamic selection to:
+●​ subscribe to hundreds of markets (WS overload)
+●​ rotate too fast (thrash state, cancel/replace storms)​
+We avoid that with caps and hysteresis rules below.
+So we’ll use this canonical policy:
+
+Canonical Market Ingestion Policy (Module
+5 basis)
+A) Anchors (fixed whitelist)
+Start with 6 anchors (stable, always monitored):
+1.​ 2026 FIFA World Cup Winner
+2.​ Fed decision (next scheduled meeting market)
+3.​ Fed Chair nomination market (current top macro)
+4.​ BTC short-interval “Up/Down” (e.g., 5-minute)
+5.​ Live Sports Game Slot A (auto-updated daily but “sports-live” bucket)
+6.​ Live Sports Game Slot B (same)
+Anchors are “always-on” subscriptions unless liquidity drops below minimum floor.
+
+B) Dynamic (Top-by-volume add-ons)
+Add up to 4 dynamic markets at any time:
+●​ pulled from Gamma “Top by 24h volume” within your category whitelist
+(sports/crypto/politics/weather)
+●​ must pass liquidity filters
+●​ must pass resolution clarity filter (for geopolitical/ambiguous markets)
+So total active set = 10 markets max (safe WS footprint).
+
+C) Hysteresis (anti-thrash)
+●​ A dynamic market must remain eligible for N consecutive refreshes before being
+added.
+●​ Once added, it stays for M minutes minimum unless it hard-fails liquidity thresholds.
+This prevents subscription churn.
+
+Now I’ll proceed to Module 5 using this as the canonical ingestion spec.
+
+Module 5 — Market Data Ingestion
+(Gamma + WS), in-memory book state,
+persistence
+According to your Polymarket bot docs (CLOB host/chain/auth patterns) and our canonical
+architecture, this module defines exactly how we ingest markets, subscribe via WS, maintain
+book state, and persist evidence for replay. 【Poly bot.pdf†L13-L31】【The math behind
+Polymarket bots (from theory to execution).pdf†L7-L24】
+Module 5 goal: Turn Polymarket’s market universe into a controlled, deterministic
+stream of BookTick events and periodic BookSnapshots, feeding
+EDGE/RISK/EXEC and writing Evidence Bundles.
+
+5.1 Data sources (what we ingest)
+5.1.1 Gamma (market metadata)
+Purpose
+●​ Discover markets
+●​ Read token IDs (YES/NO), market IDs, outcomes, start/end, rules, volume
+●​ Build the universe used by the selector
+Outputs
+●​ MarketMeta objects:
+○​ market_id
+○​ question/title
+○​ category/tags
+○​ tokens[] (YES token_id, NO token_id)
+○​ volume_24h
+○​ end_time / resolve_time
+○​ rules_url or rules text pointer (if available)
+
+5.1.2 WS (real-time orderbook)
+Purpose
+
+●​ Maintain live top-of-book + depth
+●​ Track changes for parity dislocation detection
+Outputs
+●​ BookTick:
+○​ market_id
+○​ token_id (YES/NO)
+○​ bids[] and asks[] (price, size)
+○​ ts_exchange
+○​ ts_local
+●​ TradeTick (optional in MVP; useful for realized spread/impact)
+
+5.1.3 Persistence layer (Evidence + Snapshots)
+Purpose
+●​ Backtest replay mode
+●​ Root-cause debugging
+●​ “Proof before narrative”
+Outputs
+●​ EvidenceBundle = zipped folder with:
+○​ market_meta.json
+○​ ws_ticks.ndjson (append-only)
+○​ book_snapshots.ndjson
+○​ selector_decisions.ndjson
+○​ health_metrics.ndjson
+
+5.2 Canonical selector implementation (Anchor +
+Dynamic)
+5.2.1 Inputs
+●​ Gamma markets list (refreshed every T_REFRESH, default 60s)
+●​ Current subscribed set
+●​ Recent WS health stats (disconnects, lag)
+
+5.2.2 Liquidity eligibility filters (must pass)
+
+For a market to be eligible to subscribe:
+●​ volume_24h >= V_MIN
+●​ spread_bps <= S_MAX_BPS (computed from current top-of-book once WS data
+exists)
+●​ depth_at_best >= D_MIN (size at best bid/ask)
+●​ binary_two_outcome == true (YES/NO clean)
+For a market to be eligible to trade (stricter; used later in Module 6/7):
+●​ effective_spread + fees + slip <= edge_gross
+
+5.2.3 Resolution clarity gate (category-specific)
+Only applies to politics/geopolitics/weather:
+●​ If rules are missing/short/ambiguous → subscribe ok, but mark trade_blocked=true
+until manual review or rules parser clears it.
+
+5.2.4 Hysteresis parameters (anti-thrash)
+●​ ADD_CONFIRM_N = 3 (must pass 3 consecutive refreshes to be added)
+●​ MIN_STAY_MINUTES = 30 once added
+●​ DROP_CONFIRM_N = 2 (must fail twice to drop unless hard-fail)
+●​ MAX_SUBSCRIPTIONS = 10 (hard cap)
+
+5.2.5 Selector outputs (logged)
+Every refresh emits:
+●​ SelectorDecision:
+○​ ts
+○​ anchors_active[]
+○​ dynamic_candidates[]
+○​ added[]
+○​ dropped[]
+○​ reasons{market_id: [reasons...]}
+Persist this to Evidence.
+
+5.3 WS ingestion module (market channel) + in-memory
+book state
+5.3.1 In-memory data structures (canonical)
+We keep a hot state map:
+●​ MarketState[market_id]:
+○​ meta: MarketMeta
+○​ books: { yes: OrderBook, no: OrderBook }
+○​ last_tick_ts
+○​ health: { ws_connected, lag_ms, tick_rate }
+○​ trade_blocked: bool
+○​ eligibility: { subscribe_ok, trade_ok }
+●​ OrderBook (per token_id):
+○​ bids: sorted map price->size (descending)
+○​ asks: sorted map price->size (ascending)
+○​ best_bid, best_ask
+○​ depth_top_n (for quick spread/depth calc)
+
+5.3.2 Book update rules (must be deterministic)
+●​ Apply WS deltas in order received.
+●​ If an update has size=0, remove that level.
+●​ Maintain sorted levels (cap to top N_LEVELS, default 50 per side).
+●​ Emit BookTick after each applied update.
+●​ Every SNAPSHOT_INTERVAL (default 10s), emit a BookSnapshot for each active
+market.
+
+5.3.3 Reconnect + resync rules
+When WS disconnects:
+1.​ Mark ws_connected=false
+2.​ Trigger circuit breaker “DATA_DEGRADED” (does not kill bot; blocks trading)
+3.​ Reconnect with exponential backoff
+4.​ On reconnect, force a fresh snapshot (or request initial book state) then resume deltas
+All reconnect events go to Evidence.
+
+5.4 Persistence (Evidence Bundles) — replay-first design
+5.4.1 Evidence bundle format (canonical v1)
+Each bundle is immutable:
+data/evidence/YYYY-MM-DD/market_id=<id>/run_id=<uuid>/
+●​ meta.json (run config, selector params, versions)
+●​ market_meta.json
+●​ ws_ticks.ndjson
+●​ book_snapshots.ndjson
+●​ selector_decisions.ndjson
+●​ health.ndjson
+Compression:
+●​ gzip the NDJSON files at rollover boundaries (e.g., every 5 minutes) to avoid giant files.
+
+5.4.2 Rollover strategy
+●​ Start a new bundle on:
+○​ bot restart
+○​ selector changes >2 markets at once
+○​ WS reconnect
+○​ manual operator “new run”​
+This gives clean replay segments.
+
+5.5 Interfaces to other modules (contracts)
+DATA → EDGE
+●​ Stream: BookTick + periodic BookSnapshot
+●​ Pull: MarketState read-only (EDGE can query state)
+
+DATA → OBS
+●​ Stream: health events + selector decisions
+●​ OBS writes evidence and exposes dashboards later (Module 13)
+
+DATA → RISK
+●​ RISK receives DATA_DEGRADED state if WS health fails (blocks EXEC)
+
+5.6 “Done” criteria for Module 5
+Module 5 is complete when:
+1.​ Selector outputs stable set of ≤10 markets (Anchor + Dynamic)
+2.​ WS connects and maintains deterministic MarketState books
+3.​ Evidence bundles are written and replayable
+4.​ Reconnect logic blocks trading until state is healthy
+
+Bankroll lock
+Starting bankroll = $100 USDC.e (canonical). This hard-caps sizing, limits, and minimum-edge
+thresholds in this module.
+
+Module 6 — Opportunity Engine Tier-1
+(intra-market parity) + Thresholding with
+FeeModel plug-in
+This module defines exactly how we compute “tradeable edge” for Tier-1 parity, using live book
+state (Module 5) and a FeeModel plug-in that respects Polymarket’s fee realities: most
+markets are fee-free, but some have taker fees to fund maker rebates, and taker fees vary by
+price and are collected differently on buys vs sells. (Polymarket Documentation)
+Module 6 goal: produce CandidateTrade objects that are actually executable
+with a $100 bankroll, not theoretical.
+
+6.1 Tier-1 parity: what we’re exploiting (and what we’re
+not)
+6.1.1 The heuristic
+For a binary market (YES/NO), the “math guide” premise is:
+●​ If YES + NO ≠ 1, there may be a dislocation worth capturing—after fees and execution
+costs. (Polymarket Documentation)
+
+6.1.2 What parity means on an order book
+We never use midpoints. We use fillable prices:
+●​
+●​
+●​
+●​
+
+Buy YES fills at YES ask
+Buy NO fills at NO ask
+Sell YES fills at YES bid
+Sell NO fills at NO bid
+
+So parity is evaluated on asks for entry (buying both sides) and on bids for exit (selling both
+sides), depending on strategy.
+
+6.2 Two Tier-1 strategies (canonical)
+Strategy A — “Dual-Buy Parity” (buy both sides cheap)
+Entry condition:​
+YES_ask + NO_ask + costs < 1
+Interpretation: you can spend less than $1 to acquire a full set that resolves to $1 at settlement
+(conceptually). This is the cleanest “1:1” parity trade.
+
+Strategy B — “Dual-Sell Parity” (sell both sides rich)
+Entry condition:​
+YES_bid + NO_bid - costs > 1
+This is harder operationally because it depends on your ability to short/sell inventory and
+manage collateral/positions. For MVP with $100 bankroll, we prioritize Strategy A unless you
+explicitly want inventory-based selling.
+
+Canonical stance: start with Strategy A only for MVP.
+
+6.3 Inputs from Module 5 (data contract)
+From MarketState[market_id] we require:
+●​ yes.best_ask.price, yes.best_ask.size
+●​ no.best_ask.price, no.best_ask.size
+●​ (optional) depth ladders top N
+And metadata:
+●​ trade_blocked (resolution clarity gate)
+●​ eligibility.trade_ok (liquidity/spread gates)
+
+6.4 FeeModel plug-in (must be correct and configurable)
+6.4.1 Fee reality (authoritative)
+●​ Most markets are fee-free (no trading fees). (Polymarket Documentation)
+●​ Some markets have taker fees enabled to fund the Maker Rebates Program.
+(Polymarket Documentation)
+●​ Taker fees vary by share price (highest near 50%, lowest near extremes). (Polymarket
+Documentation)
+●​ Fees are calculated in USDC, but collected in shares on buy orders and in USDC on
+sell orders. (Polymarket Documentation)
+●​ Order creation APIs include an optional feeRateBps field. (Polymarket Documentation)
+
+6.4.2 FeeModel interface (canonical)
+FeeModel must expose:
+●​ market_fee_mode(market_id) -> {FEE_FREE | TAKER_FEE_CURVE}
+●​ taker_fee_rate_bps(price, market_id) -> int
+●​ estimate_buy_fee_usdc(price, amount_usdc, market_id) -> float
+●​ estimate_sell_fee_usdc(price, shares, market_id) -> float
+●​ effective_fee_drag_usdc(strategy, legs, market_id) -> float
+●​ feeRateBps_for_order(price, market_id) -> int | null
+
+6.4.3 Default behavior (fail-safe)
+Because “most markets are fee-free,” the safe default is:
+●​ market_fee_mode = FEE_FREE unless explicitly detected. (Polymarket
+Documentation)
+●​ If fee mode is unknown, treat as fee enabled with a conservative cap for thresholding
+(blocks marginal trades).
+This prevents “paper edge” from disappearing due to fees.
+
+6.4.4 Fee detection (how we’ll implement)
+We use a 2-layer approach:
+1.​ Static allowlist/denylist by category
+○​ Crypto short-interval markets are known to have taker fees in some cases (recent
+reporting). (The Block)
+2.​ Runtime inference
+○​ If the API exposes market fee settings, use it.
+○​ Else infer from order responses / market metadata (if present) and pin for that
+market_id.
+We don’t guess fee bps in code—if we can’t fetch it, we assume conservative.
+
+6.5 Edge computation (Strategy A)
+6.5.1 Raw parity edge (fillable)
+Let:
+●​ pY = YES_ask.price
+●​ pN = NO_ask.price
+Then raw parity cost:
+●​ C_raw = pY + pN
+Raw edge:
+●​ edge_raw = 1 - C_raw
+
+6.5.2 Add execution costs
+We subtract:
+●​ fee_drag_usdc (FeeModel)
+●​ slippage_drag_usdc (expected adverse fill vs displayed top-of-book)
+●​ latency_drag_usdc (optional: conservative micro cost)
+So net edge:
+●​ edge_net = 1 - (pY + pN) - fee_drag - slippage_drag latency_drag
+
+6.5.3 Slippage model (MVP)
+For MVP, slippage is computed from depth:
+For each leg:
+●​
+●​
+●​
+●​
+
+required shares = amount_leg_usdc / p_leg
+walk the ask ladder until filled
+compute VWAP price
+slippage = VWAP - best_ask
+
+If you only use top-of-book (no ladder), set slippage to a conservative fixed bps (blocks marginal
+trades).
+
+6.6 Sizing with $100 bankroll (hard rules)
+6.6.1 Capital allocation model
+We cap risk per trade and keep dry powder for retries.
+Bankroll: B = 100
+Risk per trade (MVP):
+●​ r = 0.10 (10% bankroll per trade max)​
+So:
+●​ trade_budget_total = B * r = $10
+Split across legs (Strategy A dual-buy):
+
+●​ budget_leg = trade_budget_total / 2 = $5 per side
+
+6.6.2 Minimum trade size constraints
+Because fees on some markets are collected in shares on buys, tiny orders can get eaten by
+rounding or min-size mechanics. We enforce:
+●​ budget_leg >= $2 (floor)
+●​ else: don’t trade
+
+6.6.3 Inventory constraint (MVP)
+We do not assume we can short. Strategy A builds inventory (shares) that settle later. So we
+enforce:
+●​ max_open_positions = 5 markets
+●​ max_capital_tied_up = $60 (60% bankroll)​
+This prevents the bot from “locking” your entire $100 into long-dated positions.
+
+6.7 Thresholding (when we actually emit CandidateTrade)
+6.7.1 Threshold definition
+Emit a CandidateTrade only if:
+1.​ market gates:
+○​ trade_blocked == false
+○​ eligibility.trade_ok == true
+2.​ net edge gate:
+○​ edge_net >= EDGE_MIN_USDC
+3.​ feasibility gate:
+○​ top-of-book size or depth supports fill of our intended budget
+
+6.7.2 MVP threshold values (for $100 bankroll)
+We use a hard net-dollar threshold, not bps:
+●​ EDGE_MIN_USDC = $0.15 per full dual-buy set
+Rationale:
+
+●​ With $10 per trade, a $0.15 net edge per $1 parity unit implies meaningful edge without
+overtrading noise.
+●​ If fees are enabled and uncertain, we raise threshold automatically (FeeModel can
+output EDGE_MIN_USDC_DYNAMIC).
+
+6.7.3 Fee uncertainty penalty
+If market fee mode is unknown:
+●​ EDGE_MIN_USDC += $0.10 (penalty)​
+If fee enabled:
+●​ EDGE_MIN_USDC += FeeModel.conservative_fee_buffer
+
+6.8 CandidateTrade object (output contract)
+When eligible, we output:
+{
+"market_id": "…",
+"strategy": "DUAL_BUY_PARITY",
+"legs": [
+{"token_id":"YES_TOKEN", "side":"BUY", "order_type":"FOK", "amount_usdc": 5.00,
+"limit_price": pY_limit, "feeRateBps": fy},
+{"token_id":"NO_TOKEN", "side":"BUY", "order_type":"FOK", "amount_usdc": 5.00,
+"limit_price": pN_limit, "feeRateBps": fn}
+],
+"edge": {
+"raw": edge_raw,
+"net": edge_net,
+"fee_drag": fee_drag,
+"slippage_drag": slippage_drag,
+"uncertainty_penalty": penalty
+
+},
+"guards": {
+"trade_blocked": false,
+"bankroll": 100,
+"trade_budget_total": 10,
+"edge_min": EDGE_MIN_USDC
+},
+"evidence_refs": {
+"snapshot_id": "…",
+"selector_decision_id": "…"
+}
+}
+
+Notes:
+●​ We use FOK by default for parity legs (all-or-nothing) because a partial fill breaks the
+parity set. Polymarket supports FOK/FAK market order types. (Polymarket
+Documentation)
+●​ feeRateBps is included as an optional order parameter; if fee-free, set null / omit.
+(Polymarket Documentation)
+
+6.9 Failure modes and how Tier-1 engine prevents them
+Failure: “One leg fills, other doesn’t”
+Mitigation:
+●​ default FOK on both legs
+●​ execution module will implement an atomicity pattern (Module 7): submit both in batch
+if supported, else sequential with immediate hedge/cancel policy.
+
+Failure: “Fees wipe edge”
+Mitigation:
+●​ FeeModel default = fee-enabled conservative for unknown markets
+●​ dynamic thresholds
+●​ avoid fee-enabled markets unless edge is clearly above buffer (Polymarket
+Documentation)
+
+Failure: “Slippage wipes edge”
+Mitigation:
+●​ depth-aware sizing (walk ladder)
+●​ small per-trade budget ($10 total)
+●​ strict minimum depth gate
+
+6.10 Module 6 acceptance criteria
+Module 6 is complete when:
+1.​ The system emits CandidateTrade only when:
+○​ market is eligible
+○​ parity edge is net-positive after FeeModel + slippage buffers
+2.​ CandidateTrade includes:
+○​ both legs (YES+NO) with FOK defaults
+○​ feeRateBps handling
+○​ evidence references
+3.​ The thresholds and sizing are consistent with $100 bankroll.
+Done.
+
+Proceeding. Always batch submit when possible is the best choice for our parity set
+because Polymarket supports posting up to 15 pre-signed orders in a single batch
+(postOrders / create-order-batch). This reduces “one-leg got in, other didn’t” exposure
+compared to two separate HTTP requests. (Polymarket Documentation)
+Critical nuance: batch submission is not a guarantee of atomic fills across legs. We therefore
+implement an explicit atomicity pattern + hedge/rollback behavior on top. (Polymarket
+Documentation)
+
+Module 7 — Execution Engine (order
+types, FOK/FAK, atomicity pattern,
+hedging/rollback)
+7.1 Execution objective (what “success” means)
+For Tier-1 Dual-Buy Parity (Module 6), execution success means:
+1.​ Both legs (YES and NO) fill for the intended budget (or we can safely revert/hedge).
+2.​ We never leave the system in an uncontrolled “one-leg exposure” state for more than a
+few seconds.
+3.​ Every decision is logged into Evidence Bundle (for replay/backtest + postmortem).
+
+7.2 Order primitives (authoritative, Polymarket)
+7.2.1 Order types (Time-in-force)
+Polymarket defines: GTC, GTD, FOK, FAK. (Polymarket Documentation)
+●​ FOK (Fill Or Kill): fill entirely or cancel immediately (all-or-nothing). (Polymarket
+Documentation)
+●​ FAK (Fill And Kill): fill what’s available, cancel rest (partial OK). (Polymarket
+Documentation)
+
+7.2.2 Market orders on Polymarket
+Docs describe FOK/FAK as “market order types” (execute immediately against resting liquidity).
+For BUY, you specify dollar amount; for SELL, specify shares. (Polymarket Documentation)
+
+7.2.3 Post-only constraint
+Post-only cannot be used with FOK/FAK; it will be rejected. (Polymarket Documentation)
+
+7.3 Batch submission (our default)
+7.3.1 Why batch is best for parity sets
+Polymarket supports posting up to 15 pre-signed orders in one batch (postOrders).
+(Polymarket Documentation)​
+This reduces:
+●​ network jitter between legs
+●​ rate-limit effects
+●​ inconsistent “book moved after leg 1” issues
+
+7.3.2 What batch does not guarantee
+Batch “one request” ≠ “atomic fill-or-revert across legs.” Each order can succeed/fail
+independently (you get an array of responses). (Polymarket Documentation)​
+Therefore: we treat batch as transport bundling, and we implement atomicity pattern
+ourselves.
+
+7.4 Canonical execution strategy for Tier-1 Dual-Buy
+Parity
+7.4.1 Default: FOK + batch
+For Dual-Buy Parity:
+●​ Leg Y: BUY YES, orderType=FOK, amount = $5 (from Module 6)
+●​ Leg N: BUY NO, orderType=FOK, amount = $5
+Why:
+●​ If either leg can’t fully fill immediately, we’d rather do zero than be exposed. (Polymarket
+Documentation)
+
+7.4.2 Fallback: FAK with tight slippage cap (only if explicitly enabled)
+We only allow FAK if:
+●​ liquidity is deep
+●​ you accept partial sets
+●​ you have a defined hedging policy (see 7.7)
+
+Otherwise, FAK violates the “parity set” invariant.
+
+7.5 Execution pipeline (agent responsibilities)
+This is one bot with compartmentalized roles:
+
+7.5.1 EDGE → RISK → EXEC handshake
+1.​ EDGE emits CandidateTrade (Module 6).
+2.​ RISK returns APPROVE with:
+○​ per-leg budget
+○​ max slippage (bps)
+○​ max retry count
+3.​ EXEC runs the exact order plan.
+
+7.5.2 EXEC is the only component allowed to hit “postOrders”
+EXEC owns:
+●​ building signed orders (createMarketOrder / createOrder)
+●​
+●​
+●​
+●​
+
+submitting batch (postOrders)
+querying order status/fills
+invoking rollback/hedge
+emitting ExecutionReport to LEDGER + OBS
+
+(We enforce this via OpenClaw tool policy later; deny-first model applies.) (Polymarket
+Documentation)
+
+7.6 Atomicity pattern (canonical, deterministic)
+We define a strict state machine for each parity attempt.
+
+7.6.1 State machine
+States
+●​ ARMED → SIGNED → SUBMITTED_BATCH → RESULTS_EVALUATED → (COMMITTED |
+ROLLBACK_REQUIRED) → DONE
+
+Inputs
+●​
+●​
+●​
+●​
+
+book snapshot IDs for both legs (from Module 5)
+signed orders
+batch response array
+fill status checks
+
+7.6.2 Execution steps (exact)
+1.​ Snapshot lock (soft lock)​
+Record snapshot_id and compute:
+○​ limit bounds
+○​ slippage caps​
+This is evidence-grade context for backtesting.
+2.​ Build and sign orders locally
+○​ Use L1 createMarketOrder() (market-type) or createOrder() (limit) as
+appropriate. (Polymarket Documentation)
+○​ Ensure postOnly=false (required for FOK/FAK). (Polymarket Documentation)
+3.​ Batch submit
+○​ Submit both signed orders via L2 postOrders() (up to 15). (Polymarket
+Documentation)
+4.​ Evaluate response array immediately​
+For each leg, classify:
+○​ ACCEPTED (order accepted / maybe filled)
+○​ REJECTED (bad params, postOnly mismatch, insufficient balance, etc.)
+○​ FILLED (if response includes fill indication; otherwise check next step)
+5.​ Confirm fill status​
+Query order status until:
+○​ filled
+○​ canceled
+○​ timeout (T_CONFIRM, e.g., 2–3 seconds for parity)​
+(Exact method names depend on SDK; we keep this abstract here, but it’s in
+official client method sets.) (Polymarket Documentation)
+6.​ Commit or rollback
+○​ If both filled → COMMITTED
+○​ Else → ROLLBACK_REQUIRED
+
+7.7 Hedging / rollback (what happens if one leg fills)
+Even with FOK, partial outcomes can happen due to:
+
+●​ one leg accepted then canceled
+●​ one leg filled just before cancel
+●​ transient mismatches in visible liquidity
+So rollback is mandatory.
+
+7.7.1 Rollback decision table
+Let:
+●​ Y_status ∈ {FILLED, NOT_FILLED}
+●​ N_status ∈ {FILLED, NOT_FILLED}
+
+Y
+
+N
+
+Action
+
+FILLED
+
+FILLED
+
+Commit parity set
+
+FILLED
+
+NOT_FILLED
+
+Rollback Y exposure
+
+NOT_FILLED
+
+FILLED
+
+Rollback N exposure
+
+NOT_FILLED
+
+NOT_FILLED
+
+No-op (log attempt)
+
+7.7.2 Rollback policy (MVP, $100 bankroll)
+Because bankroll is small and we prioritize safety:
+Primary rollback method: immediate market sell of the filled leg
+●​ If YES filled but NO didn’t: SELL YES using FAK (partial allowed) with strict slippage
+cap.
+●​ If NO filled but YES didn’t: SELL NO using FAK likewise.
+Why FAK for rollback:
+●​ You are already exposed; the objective is to reduce exposure quickly. FAK allows partial
+exits and cancels remainder. (Polymarket Documentation)
+
+Rollback slippage cap
+●​ Set a hard maximum loss budget (e.g., ≤ $0.25 per rollback event) due to small bankroll.
+●​ If rollback would exceed cap (thin book), trigger Kill Switch (Module 8) and require
+operator review.
+
+7.7.3 Alternative rollback method (only if inventory exists)
+If you already hold opposite leg inventory (from previous parity sets), you can “internal net”
+exposure rather than selling into the market. That is a later optimization; MVP uses market
+rollback.
+
+7.8 Retry logic (tight and evidence-driven)
+7.8.1 Retry budget
+For each CandidateTrade:
+●​ max_retries = 1 (MVP)
+●​ retry_only_if:
+○​ book moved in our favor, or
+○​ first attempt rejected due to transient condition (rate limit / stale nonce /
+temporary WS lag)
+
+7.8.2 No infinite loops
+If:
+●​ 2 consecutive attempts fail in same market, mark market execution_cooldown for X
+minutes.
+
+7.9 Fee handling at execution time
+7.9.1 feeRateBps usage
+If the API requires/accepts a feeRateBps field on order creation, execution must:
+●​ set it explicitly from FeeModel when fees enabled
+●​ omit or set null when fee-free (do not invent fees)
+
+The official order creation docs describe the order parameters and order types; fee behavior
+itself is governed by the Fees/Maker Rebates docs. (Polymarket Documentation)
+
+7.9.2 Execution-time fee sanity check
+After fills:
+●​ compute realized fee drag and compare to FeeModel estimate
+●​ if discrepancy > threshold → mark market as “fee-unknown” and raise edge threshold for
+that market.
+
+7.10 Evidence artifacts (required outputs)
+Every execution attempt writes:
+1.​ execution_attempt.json
+○​ candidate id
+○​ snapshot ids
+○​ signed order hashes/ids
+○​ batch request payload (redacted)
+○​ batch response array
+2.​ fill_report.json
+○​ filled shares and prices per leg
+3.​ rollback_report.json (if applicable)
+4.​ timing.json
+○​ sign time, submit time, confirm time, rollback time
+This is what enables Module 10 replay/backtests.
+
+7.11 “Best choice” confirmation (batch always vs
+conditional)
+For our bot:
+●​ Batch always when possible is best, because the bot’s main risk is asymmetric fills
+and batch reduces network/ordering variance. (Polymarket Documentation)
+●​ The remaining risk (non-atomic fills) is handled by our rollback state machine.
+So we keep your decision: always batch submit when possible.
+
+7.12 Module 7 acceptance criteria
+Module 7 is complete when:
+1.​ EXEC can create + sign two legs and submit via postOrders batch (≤15). (Polymarket
+Documentation)
+2.​ Uses FOK for parity entry; never uses post-only with FOK/FAK. (Polymarket
+Documentation)
+3.​ Implements deterministic atomicity pattern + rollback on partial outcomes.
+4.​ Emits evidence artifacts for every attempt.
+
+Module 8 (REBUILT CANONICAL) — Risk
+Engine
+Position sizing • Drawdown rules • Circuit breaker • Kill switch • Model Drift Guard​
+(vUltraMax • ultra clear • ultra granular • no confusion about bankroll scaling)
+This module defines the risk governor that sits between EDGE → EXEC and prevents losses
+from: bad fills, fees, slippage, WS instability, runaway retries, and model/provider changes.
+It is designed for Bankroll_start = $100, but it automatically scales as your bankroll grows.
+Nothing is “stuck at $100 forever.”
+
+8.1 Newbie mental model (what this module does)
+The bot is like a self-driving car
+●​ EDGE = “I see a route that might be faster”
+●​ EXEC = “I’m turning the wheel and pressing gas”
+●​ RISK = “Speed limit + braking + airbags + ‘pull over if sensors fail’”
+If RISK says “NO,” the bot does not trade—even if EDGE says the trade looks profitable.
+
+8.2 Bankroll is a live variable (not hardcoded)
+8.2.1 Definitions
+●​
+●​
+●​
+●​
+●​
+
+Bankroll_start: what you begin with today (we lock to $100 for initial setup)
+Bankroll_current: what you actually have right now (updates continuously)
+Bankroll_free: spendable USDC.e not tied up
+Bankroll_locked: USDC.e tied up in unsettled/open positions
+Bankroll_reserved: USDC.e held back for rollbacks + fees + safety buffer
+
+8.2.2 Bankroll_current formula (canonical)
+bankroll_current = bankroll_free + bankroll_locked_estimate
+bankroll_locked_estimate is computed from:
+●​ cost basis of open positions (conservative), or
+●​ mark-to-market (later upgrade)
+Result: If you start at $100 and grow to $250, the bot uses $250 for sizing automatically.
+
+8.3 Risk parameters (the knobs) — scalable + capped +
+gated
+We use three layers of control:
+
+Layer 1: Percentage limits (scale with bankroll)
+Example: “max 10% per trade.”​
+This automatically scales with bankroll_current.
+
+Layer 2: Absolute caps (prevent runaway growth)
+Example: “even if 10% is $100, cap at $25 until approved.”
+
+Layer 3: Tier ladder (manual approval to scale)
+The bot only increases caps when:
+●​ performance is stable
+●​ rollback losses are low
+
+●​ no recent model drift
+●​ you approve tier change
+This prevents “wins a bit → sizes up → one bad fill wipes you.”
+
+8.4 Risk Tier Ladder (canonical)
+8.4.1 Tiers (simple and enforceable)
+Tier 0 — Test (default at launch)
+●​ Applies when: bankroll_current ≤ $250
+Tier 1 — Small
+●​ Applies when: $250 < bankroll_current ≤ $1,000 AND you approve
+Tier 2 — Growth
+●​ Applies when: bankroll_current > $1,000 AND you approve
+
+8.4.2 Why tiers exist
+Trading bots fail when they scale automatically without supervision.​
+Tiers force human-controlled scaling.
+
+8.5 Position sizing rules (Tier 0 default, $100 start)
+8.5.1 Per-trade budget (Dual-Buy parity)
+Percent rule:
+●​ max_per_trade_pct = 10%
+Cap rule (Tier 0):
+●​ max_per_trade_cap = $10 (because you’re starting at $100)
+So:
+
+●​ With $100 bankroll: max_per_trade = min(10% of 100 = 10, cap 10) = $10
+●​ With $200 bankroll: max_per_trade = min(20, cap 10) = $10 (still capped in Tier 0)
+This is intentional until you approve Tier 1.
+
+8.5.2 Leg split
+Dual-buy parity has two legs:
+●​ budget_leg = max_per_trade / 2​
+So Tier 0 default:
+●​ budget_leg = $5 YES + $5 NO
+
+8.5.3 Minimum viable order sizes
+●​ min_leg_budget = $2
+●​ If budget_leg < $2, do not trade (avoids rounding/min-size problems).
+
+8.6 Capital tie-up limits (avoid locking your bankroll)
+8.6.1 Locked capital max
+Percent rule:
+●​ max_locked_pct = 60%
+Cap rule (Tier 0):
+●​ max_locked_cap = $60 (at $100 bankroll)
+So if bankroll_locked ≥ $60, the bot stops opening new positions.
+
+8.6.2 Open markets max
+●​ max_open_markets = 5 (Tier 0)
+Why:
+●​ Parity sets often settle later; you don’t want 20 small positions locking the bankroll.
+
+8.7 Loss limits (drawdown rules)
+We use daily loss stops because execution mistakes (rollback slippage, fee surprises) can
+happen.
+
+8.7.1 Daily realized PnL stops (Tier 0)
+●​ Soft stop: -1.5% of bankroll_current (at $100 = -$1.50)​
+Action: reduce sizing by 50% and increase edge threshold.
+●​ Hard stop: -3% of bankroll_current (at $100 = -$3.00)​
+Action: kill switch.
+
+8.7.2 Rollback loss cap (single incident)
+Rollback is the “damage control” when one leg fills and the other doesn’t.
+●​ rollback_loss_cap_abs = $0.25 in Tier 0
+If a rollback would exceed $0.25 estimated loss:
+●​ trigger circuit breaker
+●​ require operator review
+
+8.8 Circuit breaker (pause trading, keep monitoring)
+8.8.1 What it is
+Circuit breaker = “pause new trades, keep the bot alive.”
+
+8.8.2 When it trips (Tier 0 thresholds)
+Data plane
+●​ WS disconnected
+●​ WS lag > 2,000 ms sustained for 10 seconds
+●​ too many reconnects in short window
+Execution plane
+●​ reject rate > 30% over last 10 attempts
+●​ rollback events ≥ 2 in last 10 attempts
+●​ frequent partial outcomes (should be rare with FOK)
+
+Fee plane
+●​ realized fee drag repeatedly exceeds estimate by material amount (fee detection broken)
+Model plane
+●​ Model Drift Guard triggers (below)
+
+8.8.3 What it does
+On trip:
+1.​ set mode = PAUSED
+2.​ cancel outstanding unfilled orders
+3.​ block new CandidateTrades
+4.​ write evidence event
+5.​ start stability timer: must be stable N minutes to resume (default 10)
+Resume requires:
+●​ stability timer passes, OR
+●​ manual operator “resume”
+
+8.9 Kill switch (hard stop)
+8.9.1 What it is
+Kill switch = “stop trading entirely; human must reset.”
+
+8.9.2 When it triggers
+●​
+●​
+●​
+●​
+●​
+
+daily realized PnL ≤ hard stop (e.g., -$3 at $100)
+rollback loss > $0.25
+3 circuit breaker trips in 30 minutes
+suspected auth/key anomaly
+manual operator kill
+
+8.9.3 What it does
+1.​ mode = KILLED
+2.​ block all new orders
+3.​ cancel all open orders
+
+4.​ freeze trade engine until manual reset
+5.​ snapshot full state into Evidence:
+○​ balances
+○​ positions
+○​ last 100 events
+○​ current model/provider IDs
+
+8.10 Model Drift Guard (the “AI changed drivers”
+protection)
+8.10.1 What is “drift”?
+Your EXEC agent uses:
+●​ primary model (e.g., Codex)
+●​ fallbacks (Gemini Pro 3, Opus)
+OpenClaw can change models when the current provider fails or hits rate limits; sessions have
+stickiness and fallback behavior.​
+If EXEC changes model/provider while ARMED, the bot’s behavior can change unexpectedly.
+
+8.10.2 Guard rule (canonical)
+If bot_mode == ARMED and:
+●​ exec_model_id changes OR
+●​ exec_provider changes​
+→ trip circuit breaker immediately.
+
+8.10.3 Why circuit breaker (not kill switch)?
+Because model drift isn’t automatically “loss”; it’s “uncertain.”​
+We pause, then you can approve resume.
+
+8.10.4 Recovery
+To resume:
+●​ verify stability for 10 minutes OR approve manually
+●​ optional: pin execution to a specific model for the session (later enhancement)
+
+8.11 Risk decision outputs (what RISK sends to EXEC)
+Every CandidateTrade receives one of:
+
+APPROVE
+Includes:
+●​ trade_budget_total
+●​ budget_leg
+●​ max_slippage_bps
+●​ max_retries
+●​ rollback_loss_cap
+
+HOLD
+Temporary “wait” (market illiquid, WS lagging, etc.)
+
+REJECT
+Hard no (violates caps/limits or health degraded)
+Example TradeApproval
+{
+"decision": "APPROVE",
+"reason_codes": [],
+"sizing": { "trade_budget_total": 10.0, "budget_leg": 5.0 },
+"limits": { "max_slippage_bps": 30, "max_retries": 1, "rollback_loss_cap": 0.25 }
+}
+
+8.12 Scaling behavior (how it grows when you win)
+8.12.1 Automatic scaling (percent rules)
+
+If bankroll_current grows, percent rules scale:
+●​ 10% of bankroll_current grows automatically
+
+8.12.2 Controlled scaling (caps + tiers)
+But absolute caps remain until you approve tier change.
+Example
+●​ Bankroll_current = $220
+●​ Percent sizing = $22
+●​ Tier 0 cap = $10​
+→ bot still trades $10 max until you approve Tier 1
+This is intentional safety.
+
+8.12.3 Tier upgrade criteria (what unlocks bigger caps)
+To move Tier 0 → Tier 1, require:
+●​
+●​
+●​
+●​
+●​
+
+≥ 50 trade attempts
+rollback rate < 5%
+realized loss days = 0 in last 7 days
+model drift events = 0 in last 7 days
+manual approval
+
+(We’ll formalize this gate in Module 16 ops checklist.)
+
+8.13 Module 8 acceptance criteria (definition of “done”)
+Module 8 is complete when:
+1.​ Bankroll is treated as live variable (not hardcoded)
+2.​ Tier ladder exists and caps prevent runaway growth
+3.​ Hard limits enforceable for Tier 0 ($100 start)
+4.​ Circuit breaker + kill switch are deterministic
+5.​ Model Drift Guard pauses trading on EXEC model/provider change
+6.​ Every risk event is logged into Evidence
+
+Module 9 — PnL Ledger
+Realized/Unrealized PnL keyed by market_id + token_id • Reconciliation •
+Evidence-grade accounting​
+(vUltraMax • same granularity as Module 8)
+This module defines the accounting spine that answers, with zero ambiguity:
+●​
+●​
+●​
+●​
+
+How much money did we make or lose?
+On which market and which token (YES/NO)?
+Is our internal state consistent with Polymarket fills and balances?
+Can we replay and audit every PnL number?
+
+9.1 Newbie mental model (what a ledger is)
+A ledger is the bot’s bank statement + trade journal.
+●​
+●​
+●​
+●​
+
+Orders are intentions.
+Fills are what actually happened.
+Positions are what you currently hold.
+PnL is the difference between:
+○​ what you paid vs what it’s worth now (unrealized)
+○​ what you paid vs what you sold for (realized)
+
+If there’s ever a mismatch between “what the bot thinks” and “what Polymarket says,”
+reconciliation finds it and blocks trading until fixed.
+
+9.2 Canonical identifiers (no mixing)
+Everything is keyed with:
+●​ market_id — the market (e.g., “Fed decision in March?”)
+●​ token_id — the outcome token (YES or NO token)
+●​ order_id — each order
+●​ trade_id / fill_id — each fill execution event
+●​ run_id — Evidence Bundle run segment (Module 5)
+Core key: (market_id, token_id) is the minimal unit for positions + PnL.
+
+9.3 Ledger data model (canonical objects)
+9.3.1 Fill (atomic input)
+A fill is the smallest truth unit.
+Fields:
+●​ fill_id
+●​ ts
+●​ market_id
+●​ token_id
+●​ side ∈ {BUY, SELL}
+●​ price (USDC per share)
+●​ shares
+●​ notional_usdc = price * shares
+●​ fee_usdc (if charged)
+●​ fee_shares (if fee collected in shares on buys)
+●​ order_id
+●​ batch_id (if submitted in batch)
+●​ run_id (Evidence linkage)
+Invariant: ledger is derived from fills, not from order submits.
+
+9.3.2 Position lot (for FIFO realized PnL)
+We treat buys as lots:
+Fields:
+●​ market_id
+●​ token_id
+●​ lot_id
+●​ shares_remaining
+●​ cost_basis_usdc_total (includes fees and slippage)
+●​ avg_cost = cost_basis / shares_original
+●​ opened_ts
+
+●​ source (parity-set, rollback, manual)
+Why lots: when you sell, you match against lots to compute realized PnL precisely.
+
+9.3.3 Position (aggregate view)
+Fields:
+●​ market_id
+●​ token_id
+●​ shares_total
+●​ avg_cost (weighted from lots)
+●​ cost_basis_total_usdc
+●​ last_mark_price
+●​ unrealized_pnl_usdc
+●​ realized_pnl_usdc
+●​ last_updated_ts
+
+9.3.4 Market ledger (cross-token)
+Because parity trades involve YES+NO together, we also store:
+MarketLedger[market_id]:
+●​ yes_token_id, no_token_id
+●​ position_yes, position_no
+●​ realized_pnl_total
+●​ unrealized_pnl_total
+●​ capital_locked_estimate
+●​ settlement_status (open/resolved)
+●​ trade_blocked (from risk if needed)
+
+9.4 PnL definitions (canonical math)
+9.4.1 Realized PnL
+
+Realized PnL occurs when you sell shares.
+For each sell fill:
+●​ Determine which buy lots are being closed (FIFO by default)
+●​ proceeds_usdc = sell_price * sell_shares - sell_fee_usdc
+●​ cost_usdc = lot_avg_cost * sell_shares (includes buy fees and slippage
+baked into lot cost basis)
+●​ realized_pnl = proceeds_usdc - cost_usdc
+Sum realized PnL across all sells.
+
+9.4.2 Unrealized PnL
+Unrealized PnL is what you’d make/lose if you sold right now.
+For each position:
+●​ mark_price = best_bid (conservative: what you can actually sell for now)
+●​ mark_value = mark_price * shares_total
+●​ unrealized_pnl = mark_value - cost_basis_total_usdc
+We use bid for marking to be conservative.
+
+9.5 Fee handling (important for correctness)
+Fees can appear as:
+●​ fee_usdc on sells
+●​ fee_shares on buys (fee taken in shares) per maker rebate docs
+(docs.polymarket.com)
+
+9.5.1 Ledger rule for buy fees in shares
+If buy fee is taken in shares:
+●​ You paid the same USDC notional
+●​ But you received fewer shares than expected
+So cost basis per share increases.
+Example:
+
+●​ Spend $5 at $0.50 → expected 10 shares
+●​ Fee takes 0.1 shares → you receive 9.9 shares
+●​ Cost basis still ~$5 → avg_cost = $5 / 9.9 = $0.50505
+Ledger must support this explicitly.
+
+9.6 Ledger write path (how data enters)
+9.6.1 Sources of fills
+Fills come from:
+●​ CLOB order fill endpoints / trade history
+●​ Execution responses that include fill info
+●​ WS trade tape (if subscribed)
+Canonical rule:
+●​ Primary source = CLOB fill/order status APIs
+●​ WS is used for speed, but API is truth for reconciliation.
+
+9.6.2 Event ingestion pipeline
+1.​ EXEC emits ExecutionReport + fill IDs immediately after submit
+2.​ LEDGER pulls fill details (or receives them) and writes fills.ndjson
+3.​ LEDGER updates:
+○​ lots
+○​ positions
+○​ per-market aggregates
+4.​ LEDGER emits:
+○​ LedgerUpdateEvent to OBS
+○​ RiskBankrollUpdate to RISK
+
+9.7 Reconciliation (the “truth alignment” engine)
+9.7.1 What reconciliation checks
+We compare:
+
+A) Internal ledger state
+●​
+●​
+●​
+●​
+
+shares by (market_id, token_id)
+free cash estimate
+locked capital estimate
+open orders (if tracked)
+
+B) External Polymarket truth
+●​
+●​
+●​
+●​
+
+open orders
+fills history
+balances
+positions (if endpoint exists; otherwise inferred from fills)
+
+9.7.2 Reconciliation types
+Type 1 — Incremental reconciliation (every trade)
+Triggered after each execution attempt:
+●​ fetch order status + fills for the batch
+●​ verify internal position changes match external
+If mismatch:
+●​ trip circuit breaker (pause trading)
+●​ create evidence bundle “RECON_MISMATCH”
+Type 2 — Periodic full reconciliation (every X minutes)
+Runs every 10 minutes (MVP):
+●​ fetch balances + open orders + recent fills
+●​ rebuild expected position snapshot
+●​ compare with internal
+If drift detected:
+●​ pause
+●​ attempt auto-heal (rebuild lots from fill history)
+●​ if still mismatched → require operator review
+
+9.8 Auto-heal strategy (fail-safe)
+
+When mismatch is detected, ledger attempts:
+1.​ Rebuild from fills
+●​ Pull last N days of fills for affected market/token
+●​ Recompute lots and positions deterministically
+2.​ Reset internal position state
+●​ Replace internal state with rebuilt snapshot
+●​ Keep the old snapshot stored as evidence for forensic analysis
+3.​ Block trading until confirmed stable
+●​ Require 2 consecutive successful reconciliation cycles before resuming
+
+9.9 Evidence outputs (immutable accounting artifacts)
+Every ledger cycle writes:
+●​ data/ledger/fills.ndjson (append-only)
+●​ data/ledger/lots.ndjson
+●​ data/ledger/positions_snapshot.json (periodic)
+●​ data/ledger/pnl_daily.json
+●​ data/evidence/.../ledger_delta.json (per run_id)
+
+Ledger delta structure (per run_id)
+{
+"run_id": "…",
+"ts": "…",
+"market_id": "…",
+"token_id": "…",
+"fills_added": 2,
+"shares_delta": 9.9,
+"cash_delta": -10.0,
+"realized_pnl_delta": 0.0,
+"unrealized_pnl_delta": 0.12,
+
+"recon_status": "OK"
+}
+
+9.10 Bankroll feed to Risk Engine (bridge to Module 8)
+Ledger is the source of:
+●​ bankroll_free (cash balance)
+●​ bankroll_locked_estimate
+●​ bankroll_current
+Risk uses these values to scale limits dynamically (Tier ladder logic).
+
+Canonical update cadence
+●​ after each trade attempt
+●​ after each reconciliation cycle
+●​ after each market resolution event
+
+9.11 Daily PnL rollups (operator reporting)
+At end of day (UTC or your timezone—America/Chicago):
+●​
+●​
+●​
+●​
+●​
+
+total realized PnL
+unrealized PnL by market
+rollback losses count/sum
+fee drag totals
+top markets by contribution
+
+This rolls into Module 13 dashboards later.
+
+9.12 Module 9 acceptance criteria
+Module 9 is complete when:
+
+1.​ Ledger stores fills as the source of truth
+2.​ Positions and lots are computed deterministically from fills
+3.​ Realized/unrealized PnL is computed per (market_id, token_id)
+4.​ Reconciliation runs (incremental + periodic) and pauses trading on mismatch
+5.​ Ledger produces bankroll_current/free/locked for Risk Engine
+6.​ Evidence artifacts are written for all ledger changes
+Done.
+
+Module 10 — Backtest Harness
+Replay mode from Evidence Bundles • Simulation assumptions • Metrics • Validation
+gates​
+(vUltraMax • ultra granular • ultra clear)
+This module turns your live system into a testable machine by replaying the exact market
+conditions you observed (Evidence Bundles) through the same logic stack:
+DATA → EDGE → RISK → EXEC(sim) → LEDGER → OBS(sim)
+So you can answer:
+●​
+●​
+●​
+●​
+
+“Would this have made money?”
+“Where did the edge come from?”
+“Did execution assumptions break the strategy?”
+“What settings should change before scaling?”
+
+10.1 Newbie mental model
+A backtest is a time machine.
+●​ In live trading, you see orderbooks change over time.
+●​ In replay mode, we feed the bot the same sequence of orderbook updates from the past.
+●​ The bot makes the same type of decisions, but instead of placing real orders, it
+simulates fills.
+Replay mode = your bot practicing in a flight simulator using real flight data.
+
+10.2 Why Evidence-Bundle replay is non-negotiable
+Most backtests fail because they use:
+●​
+●​
+●​
+●​
+
+unrealistic price series
+perfect fills
+no fees/slippage
+no latency effects
+
+We avoid that by replaying:
+●​
+●​
+●​
+●​
+
+real WS ticks
+real snapshots
+the same selection decisions
+the same thresholds and risk gates
+
+This is “proof-before-narrative” for profitability.
+
+10.3 Backtest Harness architecture (what exists)
+10.3.1 Backtest process is a “shadow runtime”
+We run the same modules, but switch EXEC + DATA into sim mode:
+●​
+●​
+●​
+●​
+●​
+●​
+
+DATA(sim): reads recorded ws_ticks.ndjson instead of live WS
+EDGE: same parity logic (Module 6)
+RISK: same risk engine (Module 8)
+EXEC(sim): simulates fills based on recorded orderbook state
+LEDGER: computes realized/unrealized PnL (Module 9)
+OBS(sim): writes “sim evidence” and metrics
+
+10.3.2 What code is shared vs special
+●​ Shared: EDGE, RISK, LEDGER logic
+●​ Special: DATA(sim) and EXEC(sim)
+Key: If you change EDGE/RISK/EXEC in production, you can immediately re-run the same
+evidence bundles and see if performance regressed.
+
+10.4 Evidence Bundles: required inputs for replay
+
+From Module 5, each Evidence Bundle should contain at minimum:
+data/evidence/YYYY-MM-DD/market_id=<id>/run_id=<uuid>/
+
+Must-have files
+1.​ meta.json
+○​ run config, version hashes, selector parameters
+2.​ market_meta.json
+○​ market_id, token_ids, category, rules pointer
+3.​ ws_ticks.ndjson
+○​ time-ordered WS updates (book deltas)
+4.​ book_snapshots.ndjson
+○​ periodic snapshots (resync anchor)
+5.​ selector_decisions.ndjson
+○​ which markets were subscribed/eligible
+6.​ health.ndjson
+○​ ws lag, disconnects, tick-rate
+
+Optional (nice-to-have)
+●​ trades_tape.ndjson
+●​ live fill logs (for comparing sim vs reality)
+●​ execution attempt logs (if the run was live)
+
+10.5 Replay modes (we support 3, increasing realism)
+Mode 1 — “Perfect Top-of-Book Fill” (fast sanity check)
+Assume:
+●​ if we place a FOK at best ask, it fills if size is sufficient
+●​ no additional slippage beyond top-of-book
+●​ fees are from FeeModel (Module 6)
+Use when:
+●​ testing edge logic correctness
+●​ verifying parity math and thresholds
+
+Mode 2 — “Depth-Aware VWAP Fill” (recommended default)
+
+Assume:
+●​ order walks the recorded ask ladder until filled
+●​ fill price is VWAP
+●​ if depth insufficient → FOK fails (no fill)
+This matches how real execution behaves much better.
+
+Mode 3 — “Latency + Adverse Selection” (most realistic)
+Assume:
+●​ there is a delay between decision and fill (latency_ms)
+●​ fill uses orderbook state at t + latency_ms
+●​ optional adverse selection:
+○​ if market is moving, your fill is slightly worse than VWAP
+Use when:
+●​ you want to stress-test whether edge survives real timing
+Canonical default for LATCHMARKET: Mode 2 now, Mode 3 after MVP stability.
+
+10.6 Canonical simulation assumptions (explicit, so
+nothing is hidden)
+10.6.1 Timebase
+●​ Replay is in event-time order from ws_ticks.ndjson
+●​ Each tick has:
+○​ ts_exchange (if captured)
+○​ ts_local (recorded receipt time)
+We replay using ts_local order to match what the bot saw.
+
+10.6.2 Book reconstruction
+●​ Apply deltas sequentially
+●​ Every snapshot is a checkpoint
+●​ If deltas drift, snapshot resets the book state
+
+10.6.3 Fill rules (for Tier-1 Dual-Buy)
+When EDGE emits a CandidateTrade:
+●​ We attempt to fill YES and NO legs with:
+○​ orderType=FOK (default)
+○​ budget_leg (e.g., $5)
+Sim rules:
+●​ Convert budget to shares: shares_needed = budget_leg / price
+●​ Determine fillable shares from ask depth
+●​ If fillable shares >= shares_needed:
+○​ Fill at VWAP of consumed levels
+●​ Else:
+○​ FOK fails (no fill)
+
+10.6.4 Batch submission realism
+Batch submission is simulated as “two legs attempted at the same tick.”​
+But since it’s not truly atomic in real life, we simulate both outcomes:
+●​ Case A (best case): both fill using same tick book
+●​ Case B (stress): one leg fills, second sees a slightly worse book (next tick or latency
+shift)
+●​ Apply rollback logic from Module 7
+We do this to estimate “one-leg exposure risk”.
+
+10.6.5 Fees
+FeeModel applies exactly as in Module 6:
+●​ Most markets fee-free
+●​ if fee-enabled:
+○​ apply fee curve / bps where known
+○​ unknown fee markets get conservative buffer
+In sim, fees become ledger line-items.
+
+10.6.6 Slippage
+●​ Mode 1: none beyond best ask
+●​ Mode 2: depth-based VWAP slippage
+●​ Mode 3: latency-based worsened VWAP
+
+10.6.7 Settlement / resolution
+We do not require settlement to compute “edge capture” for Tier-1 parity, but settlement impacts
+realized PnL timing.
+So we track:
+●​ Mark-to-market PnL during replay using best bid
+●​ Realized PnL only if rollback sells occur in replay
+●​ “Settlement PnL” is modeled only if we include resolution events (future enhancement)
+For MVP, parity set value can be treated as “eventual $1” for long-dated, but we still enforce
+locked capital limits.
+
+10.7 Backtest output artifacts (what the harness
+produces)
+For each replay run:
+data/backtests/<date>/<bundle_id>/<sim_run_id>/
+
+Files
+1.​ sim_config.json
+○​ mode, latency_ms, fee assumptions, thresholds
+2.​ sim_trades.ndjson
+○​ each CandidateTrade and whether it executed
+3.​ sim_fills.ndjson
+○​ simulated fills, VWAP, shares
+4.​ sim_ledger_snapshot.json
+○​ end-of-run positions + PnL
+5.​ sim_metrics.json
+○​ summarized stats (below)
+6.​ sim_equity_curve.ndjson
+○​ equity over time
+7.​ sim_incidents.ndjson
+○​ circuit breaker trips, rollback events, mismatches
+
+10.8 Metrics (what we measure to decide if the bot is
+good)
+10.8.1 Edge and profitability metrics
+●​ gross_edge_sum_usdc
+●​ net_edge_sum_usdc
+●​ fees_paid_usdc
+●​ slippage_paid_usdc
+●​ net_pnl_usdc (realized + change in unrealized)
+
+10.8.2 Execution quality metrics
+●​ fill_rate = executed trades / candidate trades
+●​ fok_fail_rate
+●​ rollback_rate (should be low with batch + FOK)
+●​ avg_fill_time_ticks (latency proxy)
+●​ avg_vwap_slippage_bps
+
+10.8.3 Risk metrics
+●​ max_drawdown_usdc
+●​ max_locked_capital_usdc
+●​ time_in_paused (circuit breaker)
+●​ loss_incidents_count (rollback loss breaches)
+
+10.8.4 Market contribution
+Per (market_id):
+●​
+●​
+●​
+●​
+●​
+
+candidates
+executions
+net PnL
+rollback count
+fee/unknown occurrences
+
+This tells us which markets are worth whitelisting.
+
+10.9 Validation gates (how we decide “ship this change”)
+
+We define ReleaseGate checks that must pass before live trading:
+
+Gate 1 — Strategy sanity
+●​ CandidateTrade edge computation produces plausible outputs
+●​ No negative-edge trades executed
+
+Gate 2 — Execution realism
+●​ Fill rate acceptable (e.g., >30% for high liquidity surfaces)
+●​ Rollbacks rare (e.g., <5% of attempts)
+
+Gate 3 — Risk safety
+●​ Max drawdown remains within Tier risk limits
+●​ Circuit breaker triggers when expected (WS/latency stress)
+
+Gate 4 — Stability
+●​ Reconciliation drift not detected in sim ledger
+●​ No “infinite retry” loops
+If a code change makes these metrics worse on the same evidence bundle set, it’s a regression.
+
+10.10 Evidence bundle selection (what we replay first)
+MVP set (canonical)
+●​ 10 bundles total
+●​ across your 10-market “Anchor + Dynamic” set
+●​ include both:
+○​ high-volume sports (tight)
+○​ crypto short-interval (stress)
+
+Training cadence (canonical)
+●​ nightly: replay last 24h bundles
+●​ before major config changes: replay last 7 days
+(Automation of this comes in Module 14/16.)
+
+10.11 Backtest harness interfaces (contracts)
+Inputs
+●​ list of bundle paths
+●​ sim config (mode, latency, fee behavior)
+●​ risk tier selection (Tier 0)
+
+Outputs
+●​ sim artifacts folder
+●​ metrics summary (json)
+●​ pass/fail gates (for go-live)
+
+Calls into other modules
+●​ EDGE/RISK/LEDGER are used unchanged
+●​ EXEC is replaced by EXEC(sim)
+
+10.12 Module 10 acceptance criteria
+Module 10 is complete when:
+1.​ We can replay an Evidence Bundle into reconstructed books
+2.​ EDGE produces CandidateTrades during replay
+3.​ EXEC(sim) simulates fills using Mode 2 depth-VWAP by default
+4.​ LEDGER computes realized/unrealized PnL per (market_id, token_id)
+5.​ We output sim artifacts + metrics + validation gate pass/fail
+6.​ We can compare two sim runs (before/after changes) for regression detection
+Done.
+
+Module 11 — Tier-2A Semantic Arb Pack
+LLM alignment • Dependency clustering • Mispricing detection across
+semantically-equivalent/linked markets​
+(vUltraMax • ultra clear • ultra granular • maximum detail)
+
+Tier-2A is where you stop relying only on “YES+NO ≈ 1” inside one market, and start exploiting
+semantic relationships across markets:
+●​
+●​
+●​
+●​
+
+Two markets that are equivalent (same proposition, different wording)
+Two markets where one logically implies the other
+Markets that are mutually exclusive / exhaustive partitions
+Timing/threshold variants that can be mapped into upper/lower bounds
+Goal: Build a machine that converts text questions + rules into a Proposition
+Graph, then finds cross-market pricing contradictions that are large enough to
+survive fees/slippage/execution.
+
+11.1 Newbie mental model
+Tier-1 is like: “This single market has a pricing glitch.”​
+Tier-2A is like: “Two different markets are talking about the same real-world thing, but the prices
+disagree.”
+Example pattern (conceptual):
+●​ Market A: “Will BTC be above $70k on Mar 1?”
+●​ Market B: “Will BTC be above $65k on Mar 1?”​
+If A is priced higher than B, that violates logic (A ⊂ B). That creates a bounded edge.
+We don’t hardcode these relationships; we discover them with an LLM + rules parser + graph
+constraints.
+
+11.2 Tier-2A scope (what we do / don’t do)
+In scope
+●​
+●​
+●​
+●​
+●​
+●​
+
+Extract normalized propositions from market text + rules
+Compute semantic similarity and logical relations
+Cluster markets into “same event families”
+Build dependency edges: EQUIVALENT, IMPLIES, MUTEX, PARTITION, BOUNDS
+Generate candidate trade sets (multi-market / multi-token portfolios)
+Backtest via Evidence Bundles (Module 10)
+
+Out of scope (for Tier-2A)
+
+●​ True combinatorial optimal portfolios via integer programming (that’s Tier-2B, Module 12)
+●​ Multi-platform arb (Kalshi, etc.)
+●​ Any adversarial or manipulative behavior
+
+11.3 Inputs (what Tier-2A consumes)
+From Module 5 (Gamma/metadata):
+●​ market_id
+●​ question/title
+●​ description (if available)
+●​ outcomes (YES/NO tokens or multi-outcome tokens)
+●​ category/tags
+●​ end_time
+●​ rules or rules_url pointer
+From Module 5 (live state):
+●​ best_bid/best_ask per token
+●​ depth ladders (optional)
+From Module 6 (FeeModel):
+●​ fee mode per market and fee estimates
+From Evidence Bundles (Module 10):
+●​ prior snapshots and outcomes for replay
+
+11.4 Outputs (what Tier-2A produces)
+Core outputs
+1.​ Proposition objects (normalized)
+2.​ Clusters (“event families”)
+3.​ Dependency graph edges
+4.​ Semantic Arb CandidateTrades (multi-leg plans)
+5.​ Evidence artifacts (so we can replay and audit)
+
+Output contract: SemanticCandidateTrade
+{
+"cluster_id": "clu_…",
+"thesis": "Market A implies Market B but is priced higher",
+"relation_type": "IMPLIES | EQUIVALENT | MUTEX | PARTITION | BOUNDS",
+"legs": [
+{"market_id":"…", "token_id":"…", "side":"BUY|SELL", "type":"FOK|GTC", "amount_usdc":
+3.00, "limit_price": 0.42}
+],
+"edge": {
+"gross_bound": 0.08,
+"fees_slip_buffer": 0.03,
+"net_bound": 0.05
+},
+"confidence": {
+"semantic_conf": 0.86,
+"rule_conf": 0.74,
+"relation_conf": 0.80,
+"overall": 0.80
+},
+"guards": {
+"resolution_clarity": "PASS|HOLD",
+"fee_mode": "FEE_FREE|TAKER",
+"bankroll_tier": "T0"
+},
+
+"evidence_refs": {
+"market_meta_hashes": ["…"],
+"prompt_trace_id": "…",
+"graph_snapshot_id": "…"
+}
+}
+
+11.5 Proposition normalization pipeline (the spine)
+Step 0 — “Market Readiness Gate”
+Before we even ask an LLM:
+●​ Market must pass Module 5 liquidity subscribe gates
+●​ If category is geopolitics/weather: apply resolution_clarity gate
+○​ If rules missing/ambiguous → HOLD (do not trade) but may still cluster for
+monitoring.
+
+Step 1 — Canonical text bundle per market
+Build MarketTextBundle:
+●​ question
+●​ description
+●​ rules_text (fetched if URL exists; cached)
+●​ end_time
+●​ outcomes (labels)
+●​ category/tags
+
+Step 2 — LLM extraction to Proposition
+We convert text → structured proposition fields:
+Proposition schema (canonical)
+
+{
+"market_id": "…",
+"event_type": "SPORTS_GAME | ELECTION | PRICE_THRESHOLD | RATE_DECISION |
+WEATHER_EVENT | GEO_EVENT | OTHER",
+"subject": { "entity": "BTC | TeamA | CandidateX | Fed | …",
+"entity_type":"ASSET|TEAM|PERSON|INSTITUTION|PLACE" },
+"predicate": "ABOVE | BELOW | WINS | NOMINATED | HAPPENS_BY | HAPPENS_BEFORE
+| OCCURS | DOES_NOT_OCCUR | …",
+"object": { "value": "70000", "unit":"USD" },
+"time_window": { "start": null, "end":"2026-03-01T00:00:00Z", "timezone":"UTC" },
+"jurisdiction": "US|GLOBAL|…",
+"resolution_source": "OFFICIAL_SOURCE_NAME_IF_PRESENT",
+"outcomes_map": {"YES":"affirmative", "NO":"negative"},
+"notes": "freeform"
+}
+
+Step 3 — Rules interpretation (LLM + deterministic checks)
+Rules are where semantic arb dies if you ignore them.
+We extract:
+●​ exact resolution source
+●​ what counts as “official”
+●​ edge-case clauses (postponed games, overtime, data revisions)
+We produce RuleInterpretation:
+{
+"market_id": "…",
+"resolution_criteria": ["…"],
+
+"ambiguity_flags": ["SOURCE_UNCLEAR", "TIMEZONE_UNCLEAR",
+"MULTI_EVENT_CONDITION"],
+"confidence": 0.0-1.0
+}
+
+Step 4 — Canonical hashing + caching
+To control cost and prevent drift:
+●​ hash (question + rules + end_time + outcomes)
+●​ store proposition.json and rule_interpretation.json keyed by hash
+●​ only re-run extraction if hash changes
+This gives you stable Tier-2 behavior.
+
+11.6 Clustering (dependency clustering)
+Why clustering matters
+You don’t want the bot comparing every market to every other market (O(N²)).​
+You want “families” of related markets.
+
+Cluster formation stages (canonical)
+1.​ Coarse filter
+○​ same event_type
+○​ overlapping time window
+○​ shared entities (same asset/team/person)
+2.​ Embedding similarity
+○​ compute text embeddings on normalized question+rules summary
+○​ similarity threshold sim >= 0.82 (tunable)
+3.​ LLM adjudication
+○​ for borderline matches (0.75–0.82), ask LLM “same event?” yes/no with
+justification
+4.​ Cluster ID assignment
+○​ stable cluster_id from canonical fields (entity + date + event_type)
+Output
+
+●​ Cluster{ cluster_id, markets[], centroid_embedding, entity_keys[]
+}
+
+Cluster caps (important for performance)
+●​ max markets per cluster = 50
+●​ if larger, subdivide by time window or predicate type
+
+11.7 Relationship detection (the Proposition Graph)
+Within each cluster, we build edges. This is the core of semantic arb.
+
+Edge types (canonical)
+1.​ EQUIVALENT
+○​ Same proposition, different wording.
+○​ Prices should be approximately equal (after liquidity differences).
+2.​ IMPLIES
+○​ A implies B (A ⊂ B).​
+Example: “BTC > 70k by date” implies “BTC > 65k by date”.
+3.​ MUTEX (mutually exclusive)
+○​ Both cannot be true simultaneously.​
+Example: “Team A wins” vs “Team B wins” in a two-team game (if no draw).
+4.​ PARTITION (exhaustive set)
+○​ Exactly one must be true out of a set.​
+Example: nominee markets with multiple candidates (if defined as single winner).
+5.​ BOUNDS
+○​ Threshold ladders create upper/lower bounds.​
+Example: “Above 70k” bounded by “Above 65k”.
+
+Relationship scoring
+Each candidate edge gets:
+●​ semantic_conf (text similarity + extraction confidence)
+●​ rule_conf (rules interpretation clarity)
+●​ relation_conf (LLM adjudication confidence)
+●​ overall_conf = min(semantic, rule, relation) (fail-closed)
+Fail-closed rule: if overall_conf < 0.75 → do not trade; monitor only.
+
+11.8 Mispricing detection (how we turn graph edges into
+“edge”)
+11.8.1 Price inputs (fillable)
+We use fillable prices like Tier-1:
+●​ BUY uses ask
+●​ SELL uses bid
+So for any token:
+●​ p_buy = best_ask
+●​ p_sell = best_bid
+
+11.8.2 Arbitrage inequalities (canonical)
+We compute contradictions using bounds logic.
+Case A — EQUIVALENT
+If propositions equivalent:
+●​ prices should match: pA ≈ pB​
+Potential edge:
+●​ if pA_buy + costs < pB_sell (buy cheap A, sell rich B), or vice versa.
+But beware: selling requires inventory/short capability. For MVP, we mostly do buy-side
+discrepancies or paired buy sets where possible.
+Case B — IMPLIES (A implies B)
+Logic: P(A) ≤ P(B)​
+So if market prices violate this:
+●​ If pA_buy > pB_sell meaning A priced higher than B, contradiction.​
+Trade idea depends on allowed instruments (buy/sell).
+Case C — MUTEX (A and B can’t both be true)
+Logic: P(A) + P(B) ≤ 1​
+If asks violate:
+
+●​ pA_buy + pB_buy + costs < 1 isn’t mutex arb; that’s “cheap set.”​
+But if bids violate:
+●​ pA_sell + pB_sell - costs > 1 suggests overpriced pair (sell both).​
+Selling is harder; MVP may monitor until we support safe sell mechanics.
+Case D — PARTITION (exactly one in set)
+Logic: sum of mutually exclusive exhaustive outcomes = 1
+●​ If sum of cheapest buys < 1 → buy full partition (requires multi-outcome and a lot of legs)​
+That becomes Tier-2B territory when optimized.
+
+11.8.3 Edge calculation pattern (always net)
+We compute:
+●​ edge_gross_bound from the inequality
+●​ subtract FeeModel + slippage buffers per leg
+●​ subtract latency buffer​
+→ edge_net_bound
+Then only emit if edge_net_bound >= EDGE_MIN_USDC (but Tier-2 has higher minimum than
+Tier-1)
+
+11.9 Tier-2A risk controls (stricter than Tier-1)
+Tier-2A is riskier because:
+●​ relationship may be wrong
+●​ rules may differ subtly
+●​ fills may be uneven across markets
+
+Canonical Tier-2A restrictions (Tier 0 bankroll)
+●​
+●​
+●​
+●​
+●​
+
+Max Tier-2A budget per day: $10 total (10% of bankroll/day)
+Max per Tier-2A trade: $5 total
+Only trade when overall_conf ≥ 0.80 (stricter than monitor threshold)
+Only trade fee-free markets initially (unless edge is huge and fee known)
+No geopolitics Tier-2A trading until rules clarity scores are high
+
+Model Drift Guard interaction
+
+If model drift occurs while Tier-2A is active:
+●​ circuit breaker immediately (same as Tier-1)
+●​ Tier-2A is disabled for 24 hours (extra cautious) unless you override
+
+11.10 Implementation inside our agent desk (who does
+what)
+DATA agent
+●​ supplies market text bundles + book state
+
+EDGE agent (Tier-2A sub-module)
+Runs Tier-2A as a separate “lane”:
+●​ Lane 1: Tier-1 parity (fast)
+●​ Lane 2: Tier-2A semantic (slower, cached)
+●​ Lane 3: Tier-2B (later)
+EDGE outputs:
+●​ Tier-1 CandidateTrades
+●​ Tier-2A SemanticCandidateTrades (tagged)
+
+RISK agent
+●​
+●​
+●​
+●​
+
+enforces Tier-2A stricter caps
+requires overall_conf threshold
+blocks markets with low rule_conf
+blocks if WS health degraded
+
+EXEC agent
+●​ executes Tier-2A trades only when approved
+●​ evidence logs include proposition graph IDs and prompt trace IDs
+
+OBS agent
+●​ stores proposition graph snapshots
+●​ stores LLM prompt traces (redacted if needed)
+●​ creates replay bundles for semantic trades
+
+11.11 Prompts (canonical, deterministic, token-efficient)
+Prompt 1 — Proposition Extractor
+Input: MarketTextBundle​
+Output: Proposition JSON
+Rules:
+●​ Must output strict JSON schema
+●​ No prose
+●​ Must include confidence per field
+
+Prompt 2 — Rules Interpreter
+Input: rules text​
+Output: RuleInterpretation JSON​
+Must explicitly list ambiguity flags.
+
+Prompt 3 — Relationship Adjudicator
+Input: Proposition A + Proposition B + rules summaries​
+Output: {relation_type, direction_if_implies, confidence,
+explanation_short}​
+Explanation is limited to a few bullet points for evidence; the system uses the structured output.
+
+Prompt 4 — Cluster Validator (borderline similarity)
+Input: two MarketTextBundles + embeddings sim score​
+Output: SAME_CLUSTER: true/false + confidence
+Hard constraint: if confidence < 0.80 → false (fail closed).
+
+11.12 Evidence artifacts (mandatory for Tier-2A)
+For every Tier-2A cycle we persist:
+●​ propositions/<market_id>.json
+●​ rules/<market_id>.json
+
+●​ clusters/<cluster_id>.json
+●​ graph/edges.ndjson
+●​ semantic_candidates.ndjson
+●​ prompt_traces.ndjson (redacted secrets)
+Every SemanticCandidateTrade links:
+●​
+●​
+●​
+●​
+
+proposition hashes
+cluster id
+edge id
+evidence bundle run_id
+
+This makes Tier-2A replayable in Module 10.
+
+11.13 Backtest integration (how Tier-2A is validated)
+Tier-2A is not enabled live until:
+1.​ It passes replay tests on at least 20 evidence bundles
+2.​ It shows positive net bound edge after costs
+3.​ It has low false-positive rate (wrong relationships)
+Metrics to track
+●​
+●​
+●​
+●​
+
+relationship accuracy proxy (how often contradictions persist vs vanish instantly)
+fill asymmetry rate
+rollback loss rate
+net PnL contribution vs Tier-1
+
+11.14 “Go/No-Go” policy (what ships first)
+With $100 bankroll:
+●​ Tier-1 runs first (already designed)
+●​ Tier-2A runs in monitor-only mode by default:
+○​ builds graph
+○​ logs candidates
+○​ does not execute trades
+Then you flip a flag:
+
+●​ tier2a_trade_enabled = true​
+only after replay metrics look clean.
+This avoids burning bankroll on immature logic.
+
+11.15 Module 11 acceptance criteria
+Module 11 is complete when:
+1.​ Every market in the active set gets a cached Proposition + RulesInterpretation
+2.​ Markets are clustered into event families with stable cluster IDs
+3.​ A proposition graph is built with scored edges
+(equivalent/implies/mutex/partition/bounds)
+4.​ Mispricing contradictions produce SemanticCandidateTrades with net-bound edges
+5.​ Tier-2A is fail-closed under low confidence and defaults to monitor-only
+6.​ All artifacts are persisted into Evidence for replay and audit
+
+Module 12 — Tier-2B Combinatorial Arb
+Pack
+Integer programming portfolios • Graph constraints → optimal multi-leg sets • Bankroll +
+execution aware​
+(vUltraMax • maximum detail • fail-closed)
+Tier-2B takes what Tier-2A produced (a Proposition Graph with relationships) and turns it into
+an optimizer that selects the best executable portfolio of trades—subject to:
+●​
+●​
+●​
+●​
+●​
+
+your bankroll tier (Tier 0 now, $100 start)
+fill constraints (batch size, depth)
+fees/slippage buffers
+risk caps (locked capital, max open markets)
+execution constraints (FOK/FAK, batch submit limit)
+
+This is the “mathematical portfolio arb” layer the math guide alludes to when it mentions integer
+programming for combinatorial arbitrage. 【The math behind Polymarket bots (from theory to
+execution).pdf†L25-L37】
+
+12.1 Newbie mental model
+Tier-2A says: “These markets relate logically.”​
+Tier-2B says: “Given those relationships, what set of trades should we place to maximize
+guaranteed edge (or maximize expected edge) without breaking constraints?”
+Think of Tier-2B as a shopping cart optimizer:
+●​
+●​
+●​
+●​
+●​
+
+You have many items (possible trades).
+Some items conflict (can’t buy both).
+Some combos are better together.
+You have a budget ($100).
+You want the cart that yields the best “value” (edge) while obeying rules.
+
+12.2 What Tier-2B solves (and what it doesn’t)
+In scope (Tier-2B)
+●​ Convert graph constraints (EQUIVALENT, IMPLIES, MUTEX, PARTITION, BOUNDS)
+into linear constraints
+●​ Solve for:
+○​ “Guaranteed payoff bounds” portfolios (arb-like)
+○​ or risk-bounded “positive EV (Expected Value)” portfolios (optional; riskier)
+●​ Produce an ExecutionPlan:
+○​ legs (BUY/SELL), order types, budgets, limit prices
+○​ batch grouping (≤15 orders per request)
+●​ Output an evidence-grade certificate:
+○​ constraints used
+○​ solver status
+○​ objective value
+○​ reason why this portfolio is safe/unsafe
+
+Out of scope
+●​ Cross-platform settlement arb
+●​ Anything requiring manipulation
+●​ “Guaranteed profit” claims without strict bound proof + execution proof
+
+12.3 Tier-2B inputs (required)
+
+From Tier-2A artifacts
+●​ Propositions
+●​ RuleInterpretations
+●​ Clusters
+●​ GraphEdges with relation types + confidence scores
+
+From Module 5/6/7
+●​
+●​
+●​
+●​
+
+Fillable prices (bid/ask) + depth
+FeeModel outputs (fee mode + estimate)
+Slippage model outputs (depth-based)
+Execution constraints (batch ≤15)
+
+From Module 8
+●​ current risk tier and caps:
+○​ bankroll_current
+○​ max_per_trade
+○​ max_locked_capital
+○​ max_open_markets
+
+12.4 Tier-2B outputs (what we produce)
+12.4.1 Core output: CombinatorialExecutionPlan
+{
+"plan_id": "ip_…",
+"cluster_id": "clu_…",
+"objective": "MAX_NET_BOUND_EDGE",
+"solver": { "status": "OPTIMAL", "gap": 0.0, "time_ms": 84 },
+"portfolio": {
+"legs": [
+
+{"market_id":"…","token_id":"…","side":"BUY","order_type":"FOK","amount_usdc":2.50,"limit_pri
+ce":0.41},
+
+{"market_id":"…","token_id":"…","side":"BUY","order_type":"FOK","amount_usdc":2.50,"limit_pri
+ce":0.57}
+],
+"batch_groups": [
+{"batch_id":"b1","legs_idx":[0,1]}
+]
+},
+"proof": {
+"constraints_hash":"…",
+"bound_type":"GUARANTEED|RISK_BOUNDED",
+"net_bound_edge_usdc":0.18,
+"fees_slip_buffer_usdc":0.08,
+"assumptions":["FOK fills if depth sufficient","fee_mode known or conservative"]
+},
+"guards": {
+"overall_conf_min": 0.85,
+"tier": "T0",
+"max_total_orders": 10
+},
+"evidence_refs": {
+"graph_snapshot_id":"…",
+"book_snapshot_id":"…"
+
+}
+}
+
+12.4.2 Secondary outputs
+●​ constraint_system.json (full LP/IP formulation)
+●​ portfolio_explainer.md (human-readable proof summary)
+●​ sim_results.json if replayed (Module 10 integration)
+
+12.5 The big design decision: what objective are we
+optimizing?
+We support two modes, but default is the safer one.
+
+Mode A (default): Maximize Net Bound Edge (guarantee-style)
+Goal: maximize a provable bound (after costs buffers) based on logical constraints.
+●​ Works best for PARTITION / MUTEX / IMPLIES structures
+●​ More conservative, fewer false positives
+
+Mode B (optional): Maximize Expected Edge (EV)
+Goal: maximize expected profit using probabilities inferred from market prices or forecasts.
+●​ Requires stronger modeling assumptions
+●​ Not recommended until Tier-1 is stable and bankroll is larger
+Canonical stance: Tier-2B launches in Mode A only.
+
+12.6 Decision variables (what the optimizer “chooses”)
+We define discrete variables representing whether to take each candidate leg.
+
+12.6.1 Leg variable
+
+For each candidate leg (i):
+●​ (x_i \in {0,1}) (take leg i or not)
+Optional extension (later):
+●​ (x_i \in {0,1,2,…}) multiple units of size, but for $100 bankroll we keep it binary and size
+is fixed per leg.
+
+12.6.2 Portfolio size variable
+We can also define per-leg size as a discrete set:
+●​ choose from ({2, 3, 5}) USDC per leg​
+But MVP: fixed (2.50) or (5.00) depending on Tier 0 caps.
+
+12.7 Constraints (how logic becomes math)
+This is the heart. We translate edges from Tier-2A into linear constraints.
+
+12.7.1 Budget constraint (Tier 0)
+Total spend must be within allowed risk budget:
+[​
+\sum_i x_i \cdot cost_i \le \text{budget_cap}​
+]
+For Tier 0:
+●​ budget_cap defaults to $10 max per plan (from Module 8 per-trade cap)
+
+12.7.2 Execution constraint: batch limit
+Polymarket batch supports up to 15 orders per request (we already use batch always when
+possible).​
+We enforce:
+●​ total legs in a plan ≤ 10 (stricter than 15 for safety + reconciliation)
+●​ per batch group ≤ 15
+(We keep 10 to reduce complexity and failed fills.)
+
+12.7.3 Confidence constraint (fail-closed)
+Only include legs derived from relationships with high confidence:
+If overall_conf(edge) < CONF_MIN → those legs are not eligible in the optimizer.
+Tier-2B default:
+●​ CONF_MIN = 0.85 (stricter than Tier-2A monitor threshold)
+
+12.7.4 Market participation constraint
+Avoid spreading across too many markets (reduces execution risk):
+●​ max_markets_in_plan = 3 (Tier 0)
+●​ max_legs_per_market = 4 (prevents overconcentration)
+
+12.7.5 Risk tie-up constraint
+We prevent locking too much capital:
+●​ estimated locked capital after plan ≤ remaining locked capacity (Module 8)
+
+12.7.6 Logical constraints (core)
+Below are canonical translations. We’re careful: this is where “math looks right but trades aren’t
+executable” can happen. So we keep the constraints simple and bounded.
+A) MUTEX constraints
+If propositions A and B cannot both be true:
+[​
+P(A) + P(B) \le 1​
+]
+In portfolio form, if we’re buying “YES on A” and “YES on B,” a cheap sum can create a
+bounded payoff.
+Tier-2B uses MUTEX mainly in partition buying (below) or overpriced selling (later, if shorting
+supported).
+B) PARTITION constraints
+
+If outcomes (A_1, A_2, …, A_k) are exhaustive and mutually exclusive:
+[​
+\sum_{j=1}^{k} P(A_j) = 1​
+]
+If we can buy YES on all outcomes for total < 1 (after costs), we have a “complete set” with a
+payoff of 1 at resolution.
+Constraint used by optimizer:
+●​ enforce selection of either:
+○​ a complete set (all k), or
+○​ none (fail-closed for partial partitions in Tier 0)
+We implement this as:
+●​ Introduce binary variable (y) meaning “take the full partition”
+●​ For each outcome leg (j): (x_j = y)​
+So either all selected or none.
+C) IMPLIES constraints (A implies B)
+If A implies B, then (P(A) \le P(B)).​
+A contradiction is when the prices violate that ordering.
+Tier-2B uses this for bounded portfolios:
+●​ If A is a stronger claim than B, buying B can hedge exposure from buying A.
+We represent the “logical relation” to select paired legs:
+●​ Introduce (y_{A,B}) meaning “take implication pair”
+●​ Force:
+○​ (x_A = y_{A,B})
+○​ (x_B = y_{A,B})
+This ensures we don’t take one without the other (Tier 0 safety).
+D) EQUIVALENT constraints
+Equivalent markets should price similarly.​
+Tier-2B can exploit differences by selecting the cheaper instrument only in Tier 0 (no shorting).​
+So we treat EQUIVALENT as a selection constraint:
+●​ choose the cheapest buy among equivalents (dominance)
+
+This becomes:
+●​ (x_{expensive} = 0) if price difference is beyond threshold and confidence is high.
+
+12.8 Objective function (net bound edge)
+For each eligible leg (i), compute a conservative net edge contribution:
+●​ edge_i = bound_value_i - (fees_i + slippage_i + latency_buffer_i)
+Then maximize:
+[​
+\max \sum_i x_i \cdot edge_i​
+]
+But: for partition bundles (full set), edge is computed at the bundle level:
+●​ edge_bundle = 1 - sum(costs) - buffers
+So objective includes both:
+●​ sum of independent edges
+●​ plus bundle edges for full partitions
+
+12.9 Execution feasibility integration (don’t pick legs you
+can’t fill)
+Tier-2B must respect orderbook depth. For each leg:
+●​ Convert amount_usdc → shares_needed at expected price
+●​ Check depth_top_N is sufficient under worst-case slippage cap
+●​ If not fillable → leg is ineligible (x_i forced to 0)
+This prevents optimizer from choosing theoretical arbs that are unfillable.
+
+12.10 Solver choice + implementation notes
+
+12.10.1 Solver approach
+We can implement using:
+●​ MILP (Mixed Integer Linear Programming) with standard solvers (CBC/GLPK/HiGHS)
+The math guide specifically mentions using PuLP, which is a common Python wrapper for MILP
+solvers. 【The math behind Polymarket bots (from theory to execution).pdf†L35-L37】
+
+12.10.2 MVP performance strategy
+●​ Solve per cluster (not global)
+●​ Limit eligible legs per cluster to top 30 by “edge signal”
+●​ Hard cap solve time (e.g., 250ms) then accept best found (gap acceptable)
+
+12.11 Tier-2B safety rules (Tier 0 bankroll)
+Tier-2B is powerful and dangerous if unchecked. We enforce:
+1.​ Monitor-only by default
+○​ Like Tier-2A, it runs and logs plans, but does not execute until you flip a flag.
+2.​ Strict caps
+○​ max $10 per plan
+○​ max 10 legs
+○​ max 3 markets involved
+3.​ High confidence
+○​ only edges with overall_conf ≥ 0.85
+4.​ Fee discipline
+○​ fee-free only unless fee mode is explicit and edge is large
+5.​ No geopolitics trading in Tier-2B
+○​ unless rules_conf is extremely high and you manually enable
+
+12.12 Integration with Module 7 execution (batch always)
+When Tier-2B outputs a plan:
+●​ EXEC groups legs into batch groups (≤15 orders per batch)
+●​ Submits batches
+●​ Applies the same atomicity pattern + rollback as Tier-1, but now across multiple legs:
+○​ if any critical leg fails, rollback the subset based on plan type:
+
+■​ partition plans: if missing legs, attempt immediate completion or rollback
+to cash
+■​ implies bundles: rollback paired legs together
+Because batches are not truly atomic, rollback policy is essential. Batch submit is still best to
+reduce time skew.
+
+12.13 Backtest (Module 10) requirements for Tier-2B
+Tier-2B is never enabled live until replay proves:
+●​
+●​
+●​
+●​
+
+plan selection is stable
+fill feasibility is realistic
+rollback losses are rare
+net PnL is positive after buffers
+
+Backtest must log:
+●​
+●​
+●​
+●​
+
+solver input (constraints + prices)
+solver output (chosen x_i)
+simulated fills and rollbacks
+resulting PnL
+
+12.14 Evidence artifacts (mandatory)
+For every Tier-2B optimization run:
+●​ ip_inputs.json
+○​ eligible legs list with prices/depth/costs
+○​ constraints derived from graph edges
+○​ tier/risk caps
+●​ ip_model.lp (or JSON form)
+○​ full formulation
+●​ ip_solution.json
+○​ selected legs, objective value, gap
+●​ ip_proof.md
+○​ short explanation: why the constraints imply bounded payoff (or bounded
+contradiction)
+●​ execution_plan.json (if executed)
+
+○​ batch groups, order IDs, outcomes
+
+12.15 Module 12 acceptance criteria
+Module 12 is complete when:
+1.​ Tier-2A proposition graph is translated into a solvable MILP per cluster
+2.​ The solver produces a bounded “best plan” under:
+○​ bankroll caps
+○​ confidence gates
+○​ execution feasibility gates
+3.​ Output is an ExecutionPlan with ≤10 legs and batch grouping ≤15
+4.​ The plan is evidence-grade (inputs, constraints, solution, proof artifacts)
+5.​ Tier-2B defaults to monitor-only until replay validation passes
+
+Module 13 — Monitoring + Observability
+OpenClaw streams • traces • alerting • dashboards • evidence bundles (“proof packs”)​
+(vUltraMax • ultra detailed • ultra clear • operate like a real trading desk)
+This module defines the operational nervous system of LATCHMARKET. If Modules 5–12 are
+“the engine,” Module 13 is the cockpit + black box recorder.
+You will be able to answer, at any moment:
+●​
+●​
+●​
+●​
+●​
+
+Is the bot healthy?
+What is it trading and why?
+Are we drifting (model changes, fee mismatch, execution failures)?
+Can I prove what happened after the fact?
+Can I stop it instantly?
+
+13.1 Newbie mental model
+Monitoring is “live vitals.”​
+Observability is “why did that happen?”
+●​ Monitoring tells you: WS disconnected, reject rate 40%.
+
+●​ Observability tells you: WS disconnected → stale books → FOK fails → rollback spikes
+→ circuit breaker.
+We build both.
+
+13.2 Canonical architecture: 4 layers of observability
+Layer 1 — Metrics (numbers)
+Fast, aggregated counters and gauges:
+●​ tick rate, lag, fill rate, PnL, locked capital, error rate
+
+Layer 2 — Logs (events)
+Structured events in NDJSON (machine-readable):
+●​ “CandidateTrade emitted,” “Batch submitted,” “Model drift detected,” etc.
+
+Layer 3 — Traces (timelines)
+A single “attempt” (CandidateTrade → approval → execution → fills → ledger) has one trace
+timeline with spans.
+
+Layer 4 — Evidence Bundles (“Proof Packs”)
+Immutable archives that contain:
+●​
+●​
+●​
+●​
+
+the inputs (book snapshots, market meta)
+the decisions (edge math, risk decision)
+the actions (orders, fills, rollbacks)
+the outcomes (ledger deltas, reconciliation)
+
+Evidence bundles are the ultimate source of truth for replay (Module 10) and audits.
+
+13.3 What we monitor (domain-specific)
+13.3.1 Data plane (Market ingestion health)
+Why it matters: if data is stale, everything else is garbage.
+
+Metrics:
+●​ ws_connected (bool)
+●​ ws_disconnects_5m
+●​ ws_lag_ms_p50/p95
+●​ tick_rate_per_market (ticks/sec)
+●​ snapshot_age_ms (time since last snapshot)
+●​ active_markets_count (should be ≤ 10)
+●​ selector_churn (adds/drops per hour)
+Alerts:
+●​ WS disconnect → Circuit breaker
+●​ lag sustained > threshold → Pause trading
+●​ tick rate collapse → Data degraded
+
+13.3.2 Edge plane (Signal integrity)
+Why it matters: you can be “busy” but not profitable.
+Metrics:
+●​ candidates_emitted_count
+●​ candidates_rejected_by_risk_count
+●​ candidates_hold_count
+●​ edge_raw_avg, edge_net_avg
+●​ edge_net_histogram (bucketed)
+●​ fee_unknown_market_count
+●​ slippage_estimate_avg
+Alerts:
+●​ candidates spike with no executions → may indicate threshold mis-set
+●​ edge_net turns negative but still emitting → bug
+
+13.3.3 Execution plane (Fill quality + failure modes)
+Why it matters: this is where profit dies.
+Metrics:
+
+●​ batch_submit_count
+●​ batch_reject_rate
+●​ fok_fill_rate
+●​ partial_outcome_rate (should be near 0 with dual FOK)
+●​ rollback_rate
+●​ rollback_loss_total_usdc
+●​ avg_fill_slippage_bps
+●​ latency_submit_ms
+●​ latency_confirm_ms
+Alerts:
+●​ reject_rate > 30% (rolling window) → Circuit breaker
+●​ rollback_loss_single > cap → Kill switch
+●​ repeated rollbacks → Raise thresholds or disable that market
+
+13.3.4 Ledger plane (Accounting truth)
+Why it matters: if ledger is wrong, bankroll/risk is wrong.
+Metrics:
+●​ bankroll_current_usdc
+●​ bankroll_free_usdc
+●​ bankroll_locked_usdc
+●​ realized_pnl_today_usdc
+●​ unrealized_pnl_usdc
+●​ recon_status (OK/MISMATCH)
+●​ recon_mismatch_count
+Alerts:
+●​ recon mismatch → Pause trading immediately
+●​ bankroll_free negative or impossible states → Kill switch
+
+13.3.5 Risk plane (Safety enforcement)
+Why it matters: prevents catastrophic loss.
+
+Metrics:
+●​ bot_mode (ARMED/PAUSED/KILLED)
+●​ tier (T0/T1/T2)
+●​ locked_capital_pct
+●​ daily_drawdown_usdc
+●​ circuit_breaker_trip_count
+●​ kill_switch_count
+Alerts:
+●​ daily hard stop hit → kill
+●​ repeated CB trips → kill or require manual
+
+13.3.6 Model plane (Model Drift Guard)
+Why it matters: an unexpected model switch can change behavior.
+Metrics:
+●​ exec_model_id
+●​ exec_provider
+●​ model_drift_events_24h
+●​ model_drift_last_ts
+Alerts:
+●​ drift while ARMED → Circuit breaker
+●​ frequent drift → disable trading until fixed
+
+13.4 Unified event schema (everything logs the same
+way)
+13.4.1 Canonical event envelope
+Every event (from any module) uses:
+{
+
+"ts": "2026-02-21T19:05:12.123Z",
+"level": "INFO|WARN|ERROR",
+"module": "DATA|EDGE|RISK|EXEC|LEDGER|OBS|BACKTEST",
+"event_type": "…",
+"run_id": "…",
+"trace_id": "…",
+"market_id": "…|null",
+"token_id": "…|null",
+"payload": { }
+}
+
+Why: you can join everything by trace_id and filter by market.
+
+13.5 Trace model (how one trade becomes one timeline)
+13.5.1 Trace spans (canonical)
+A Tier-1 parity attempt gets:
+●​ span:edge_compute
+●​ span:risk_eval
+●​ span:order_build_sign
+●​ span:batch_submit
+●​ span:fill_confirm
+●​ span:rollback (optional)
+●​ span:ledger_update
+●​ span:reconcile_check
+Each span logs:
+●​ start/end timestamps
+●​ status (OK/ERROR)
+
+●​ critical numbers (edge_net, slippage, fees, response codes)
+
+13.5.2 Why traces matter
+When something fails, you don’t want “it failed.”​
+You want: “Failed at span=batch_submit due to reject_reason=INSUFFICIENT_BALANCE.”
+
+13.6 Evidence Bundles (“Proof Packs”) — expanded spec
+We already defined the base bundle in Module 5. Here we formalize “Proof Pack v1.0.”
+
+13.6.1 Bundle folder format
+data/evidence/YYYY-MM-DD/run_id=<uuid>/
+Required files:
+1.​ meta.json
+○​ bot version, git commit hash, tier, config hash
+2.​ selector_decisions.ndjson
+3.​ market_meta.json (for each market touched)
+4.​ book_snapshots.ndjson
+5.​ ws_ticks.ndjson (bounded window)
+6.​ candidates.ndjson
+7.​ risk_decisions.ndjson
+8.​ execution_attempts.ndjson
+9.​ order_responses.ndjson (redacted secrets)
+10.​fills.ndjson
+11.​rollback_reports.ndjson (if any)
+12.​ledger_delta.json
+13.​recon_report.json
+14.​health.ndjson
+15.​alerts.ndjson
+
+13.6.2 Evidence windowing rules (don’t store infinite data)
+For each executed attempt:
+●​ store N seconds before attempt (e.g., 15s) and M seconds after (e.g., 15s)
+
+●​ plus snapshots at attempt start/end​
+This keeps evidence compact and replayable.
+
+13.6.3 Immutability
+Once written:
+●​ evidence is append-only within a run
+●​ when run closes (rollover), bundle is compressed and sealed (optional hash)
+
+13.7 Alerting system (how you get notified)
+13.7.1 Alert severity levels
+●​
+●​
+●​
+●​
+
+SEV0: kill switch triggered (hard stop)
+SEV1: circuit breaker paused trading
+SEV2: degraded health but trading still safe (e.g., fee unknown spike)
+SEV3: informational (tier upgrade eligibility, daily summary)
+
+13.7.2 Alert channels (MVP)
+Minimum:
+●​ console log + persistent NDJSON alerts file
+●​ OpenClaw hook endpoint that can forward to your preferred channel later
+(SMS/Discord/etc.)
+
+13.7.3 Alert rules (canonical)
+●​ SEV0 on:
+○​ rollback_loss > cap
+○​ recon mismatch
+○​ daily drawdown hard stop
+●​ SEV1 on:
+○​ model drift while armed
+○​ ws disconnect
+○​ reject rate spike
+●​ SEV2 on:
+○​ fee mismatch > threshold
+○​ selector churn too high (thrash)
+●​ SEV3 on:
+○​ daily closeout summary
+
+Each alert payload includes:
+●​
+●​
+●​
+●​
+
+trace_id
+run_id
+market_id
+“what to do next” runbook pointer
+
+13.8 Dashboards (what you’ll see)
+We define a “Desk Console” with 6 panels. No fancy UI required at MVP; this can be a simple
+web page or terminal summary.
+
+Panel 1 — Bot Mode & Safety
+●​
+●​
+●​
+●​
+●​
+
+mode (ARMED/PAUSED/KILLED)
+tier (T0/T1/T2)
+locked capital %
+daily realized pnl
+last CB / kill timestamp
+
+Panel 2 — Data Health
+●​
+●​
+●​
+●​
+●​
+
+WS connected
+lag p95
+active markets
+tick rates
+last snapshot age
+
+Panel 3 — Execution Health
+●​
+●​
+●​
+●​
+●​
+
+fill rate
+reject rate
+rollback rate
+avg slippage bps
+last 10 execution outcomes
+
+Panel 4 — Edge Quality
+●​
+●​
+●​
+●​
+
+candidates per hour
+avg edge_net
+pass-through rate (approved / emitted)
+top markets by net edge
+
+Panel 5 — Ledger Truth
+●​ bankroll_free / locked / current
+●​ recon status
+●​ last reconciliation timestamp
+
+Panel 6 — Model/Provider State
+●​ exec model/provider
+●​ last drift event
+●​ fallback events (counts)
+
+13.9 Operational controls (what you can do safely)
+13.9.1 Safe commands
+●​ STATUS — dump current health summary
+●​ PAUSE — circuit breaker manually
+●​ RESUME — resume if stable and not killed
+●​ KILL — hard stop
+●​ SET_TIER — only upward with confirmation gate (later)
+●​ SET_MARKET_MODE — force a market to “monitor-only” or “trade-enabled”
+●​ DRAIN_MODE — stop opening new positions but manage existing ones
+
+13.9.2 Why controls must be constrained
+A bot that can be “remotely controlled” without guardrails becomes a liability.​
+So controls are:
+●​ allowlisted
+●​ logged
+●​ require manual confirmation for dangerous actions
+
+13.10 Failure containment grid (who stops what)
+Failure
+
+Detector
+
+Response
+
+Authority
+
+WS disconnect
+
+DATA/OBS
+
+Circuit breaker pause
+
+RISK
+
+Reject spike
+
+EXEC/OBS
+
+Circuit breaker pause
+
+RISK
+
+One-leg exposure
+
+EXEC
+
+Rollback
+
+EXEC (bounded)
+
+Rollback loss > cap
+
+EXEC/RISK
+
+Kill switch
+
+RISK
+
+Recon mismatch
+
+LEDGER
+
+Pause + auto-heal
+attempt
+
+LEDGER/RISK
+
+Model drift while armed
+
+OBS/RISK
+
+Circuit breaker pause
+
+RISK
+
+13.11 “Minimum viable obs” (what we implement first)
+To launch safely, we must have:
+1.​ Evidence bundle writing (Module 5 spec + execution/ledger deltas)
+2.​ Circuit breaker alerts (SEV1)
+3.​ Kill switch alerts (SEV0)
+4.​ A simple status dashboard (terminal/web)
+5.​ Trace IDs linking: candidate → execution → ledger
+Everything else can come after.
+
+13.12 Module 13 acceptance criteria
+Module 13 is complete when:
+1.​ All modules emit structured events with trace_id and run_id
+
+2.​ Traces exist for every execution attempt (span timeline)
+3.​ Evidence bundles are complete and replayable (contain snapshots + decisions + actions
++ outcomes)
+4.​ Alerts fire for SEV0/SEV1 conditions and include runbook guidance
+5.​ A dashboard view exists that shows the 6 panels above (even if minimal)
+6.​ Manual controls exist for PAUSE/RESUME/KILL with logging
+
+Module 14 — Deployment + Ops
+Service layout • startup scripts • safe restarts • upgrades • runbooks • failure drills​
+(vUltraMax • seamless continuation • operator-grade)
+This module turns LATCHMARKET from “code that works” into a system you can run 24/7
+without babysitting.
+You’ll end with:
+●​
+●​
+●​
+●​
+●​
+
+a deterministic directory layout
+one-command start/stop/status
+safe restart strategy (no phantom trading)
+upgrade procedure with rollback
+incident playbooks (WS outage, auth failure, model drift, ledger mismatch)
+
+14.1 Canonical deployment posture (what we are
+deploying)
+One host (cloud VM) runs:
+1.​ OpenClaw Gateway (Node runtime), always on
+2.​ LATCHMARKET bot runtime (the desk: chief + sub-agents)
+3.​ Data persistence
+○​ evidence bundles
+○​ ledger store
+○​ configs + secrets (protected)
+
+Control plane access
+●​ Gateway bound to loopback
+
+●​ Remote access via your private tunnel (Tailscale/SSH)
+●​ Auth: gateway token
+
+14.2 Standard directory layout (exact paths)
+On the VM:
+/srv/polyclaw-desk/
+
+# repo
+
+/srv/polyclaw-desk/ops/
+
+# runbooks + configs
+
+/srv/polyclaw-desk/data/evidence/ # immutable proof bundles
+/srv/polyclaw-desk/data/ledger/
+
+# ledger artifacts
+
+/srv/polyclaw-desk/data/backtests/ # sim output
+
+/srv/.openclaw/
+
+# OpenClaw state root (persisted)
+
+agents/
+LATCHMARKET-chief/
+LATCHMARKET-data/
+LATCHMARKET-edge/
+LATCHMARKET-exec/
+LATCHMARKET-risk/
+LATCHMARKET-ledger/
+LATCHMARKET-backtest/
+LATCHMARKET-obs/
+
+Rule: evidence + ledger live on persistent disk. Never store them in ephemeral container-only
+layers.
+
+14.3 Service layout (what runs as a daemon)
+Service 1 — openclaw-gateway
+Always on.
+Responsibilities:
+●​
+●​
+●​
+●​
+
+sessions
+tool routing
+WS control plane
+hooks (minimal)
+
+Service 2 — latchmarket-desk
+Always on (but can be “PAUSED” mode).
+Responsibilities:
+●​ runs the Chief session (and/or a supervised loop)
+●​ spawns/submits work to sub-agents
+●​ runs selectors and periodic reconciliation/backtests (if enabled)
+Important: The bot is not “a cron script.” It’s a supervised service with state.
+
+14.4 Configuration files (canonical set)
+14.4.1 ops/configs/gateway.yml
+Contains:
+●​
+●​
+●​
+●​
+
+bind/port
+auth mode + token
+hooks allowlist
+HTTP tool invoke policy (default locked down)
+
+14.4.2 ops/configs/agents.yml
+Defines the multi-agent roster (one gateway, many agents), each with:
+●​ agentId
+
+●​ workspace
+●​
+●​
+●​
+●​
+
+agentDir
+model primary + fallbacks
+subagent allowlist
+tool allow/deny
+
+14.4.3 ops/configs/latchmarket.yml
+Bot runtime config (no secrets):
+●​
+●​
+●​
+●​
+●​
+
+market selector policy (Anchor + Dynamic)
+Tier 0 risk parameters
+thresholds
+evidence window sizes
+backtest modes enabled/disabled
+
+14.4.4 ops/configs/secrets.env (strict permissions)
+Contains:
+●​
+●​
+●​
+●​
+
+OPENCLAW_GATEWAY_TOKEN
+provider API keys (if not stored via auth-profiles per agent)
+Polymarket signer key material (see Module 4 safety)
+Polymarket derived API creds (apiKey/secret/passphrase)
+
+Permissions rule: chmod 600, root-owned or dedicated service user only.
+
+14.5 Startup / shutdown procedures (no ambiguity)
+14.5.1 One-command operator interface
+Create ops/bin/desk (a wrapper script) with commands:
+●​ desk up
+○​ starts gateway if needed
+○​ starts desk service
+○​ confirms health
+●​ desk down
+○​ disarms trading (PAUSE)
+○​ waits for “no open orders”
+○​ stops desk service
+
+○​ gateway can remain up
+●​ desk status
+○​ prints:
+■​ bot mode
+■​ last WS heartbeat
+■​ last reconciliation status
+■​ model/provider IDs
+■​ bankroll/free/locked
+●​ desk pause / desk resume / desk kill
+○​ sends the corresponding command via Gateway WS (or hook)
+○​ logs an ops event + evidence entry
+
+14.5.2 Safe shutdown invariant (non-negotiable)
+Before any stop/restart:
+1.​ Set mode = PAUSED
+2.​ Cancel open orders
+3.​ Confirm open orders = 0
+4.​ Flush evidence + ledger buffers
+5.​ Stop service
+This prevents “ghost orders” or mid-flight parity attempts.
+
+14.6 “Arming” and “Disarming” (live-trading control)
+We enforce explicit modes:
+●​ DISARMED: no trading logic runs
+●​ ARMED: trading allowed
+●​ PAUSED: bot alive, trading blocked
+●​ KILLED: hard stop; manual reset needed
+
+Canonical rules
+●​ Deployments and upgrades must happen in PAUSED or DISARMED.
+●​ Withdrawals require DISARMED.
+●​ ARMED requires:
+○​ WS healthy
+○​ ledger recon OK
+○​ no model drift in last N minutes
+
+○​ risk tier confirmed
+
+14.7 Restart strategy (the “safe restart” protocol)
+14.7.1 When we restart
+●​
+●​
+●​
+●​
+
+memory leak symptoms
+after upgrades
+after gateway crashes
+after provider auth changes
+
+14.7.2 Restart phases
+1.​ Preflight snapshot
+○​ dump bot status
+○​ record model/provider IDs
+○​ record open orders
+○​ record reconciliation status
+○​ write pre_restart_snapshot.json
+2.​ Pause + drain
+○​ PAUSE
+○​ cancel open orders
+○​ wait for confirmations
+3.​ Restart services
+○​ restart desk
+○​ restart gateway only if necessary
+4.​ Postflight checks
+○​ WS connected
+○​ selector stable (≤10 markets)
+○​ ledger recon OK
+○​ model drift guard stable
+○​ if any fail → stay paused
+5.​ Resume
+○​ only after pass
+
+14.8 Upgrade procedure (controlled and reversible)
+14.8.1 Upgrade types
+
+●​ Config-only (thresholds, caps) — safer
+●​ Code upgrade (logic changes) — requires replay validation
+●​ Dependency upgrade (SDK versions) — highest risk
+
+14.8.2 Canonical upgrade pipeline
+1.​ PAUSE
+2.​ Snapshot state (evidence)
+3.​ Pull code changes
+4.​ Run smoke tests (connectivity + basic API)
+5.​ Run replay backtest:
+○​ last 10 evidence bundles
+○​ compare metrics vs previous baseline (Module 10)
+6.​ If regression: rollback
+7.​ If pass: restart desk
+8.​ Resume trading
+
+14.8.3 Rollback policy
+Rollback triggers:
+●​
+●​
+●​
+●​
+●​
+
+fill rate collapses
+rollback loss increases
+recon mismatches increase
+model drift events spike
+PnL regime change unexplained
+
+Rollback steps:
+●​
+●​
+●​
+●​
+●​
+
+PAUSE
+revert git commit (or redeploy previous release artifact)
+restart
+re-run smoke checks
+remain paused until stable
+
+14.9 Health checks (what “healthy” means)
+Create a health checklist the bot can output every minute:
+
+Data
+●​ WS connected
+
+●​ lag p95 < threshold
+●​ tick rate acceptable
+
+Execution
+●​ reject rate normal
+●​ rollback rate low
+●​ no open orders stuck
+
+Ledger
+●​ recon OK
+●​ bankroll_current sane (non-negative)
+●​ locked capital within cap
+
+Model
+●​ EXEC model/provider stable while ARMED
+●​ no fallback thrash
+
+Evidence
+●​ evidence writes succeeding
+●​ disk space above minimum
+If any fail, mode becomes PAUSED automatically.
+
+14.10 Failure drills (you should practice these)
+These are scripted incident simulations to prove the system actually fails safely.
+
+Drill A — WS outage
+Simulate: block WS traffic or force disconnect.​
+Expected:
+●​
+●​
+●​
+●​
+
+DATA reports disconnect
+RISK circuit breaker trips
+mode becomes PAUSED
+no new orders
+
+Drill B — Execution reject spike
+
+Simulate: set bogus feeRateBps or insufficient balance.​
+Expected:
+●​ reject rate rises
+●​ circuit breaker trips
+●​ evidence logs reject reasons
+
+Drill C — Model drift
+Simulate: force primary model failure so fallback triggers.​
+Expected:
+●​ Model Drift Guard trips circuit breaker
+●​ bot pauses
+●​ alert fired with previous/new model IDs
+
+Drill D — Ledger mismatch
+Simulate: corrupt a local ledger entry or drop fill ingestion in sim.​
+Expected:
+●​
+●​
+●​
+●​
+
+reconciliation fails
+bot pauses
+auto-heal attempts rebuild from fills
+if still mismatched → stays paused
+
+Drill E — Kill switch
+Simulate: force rollback loss > cap in sim mode.​
+Expected:
+●​ kill switch triggers
+●​ bot enters KILLED
+●​ manual reset required
+
+14.11 Incident response playbooks (operator actions)
+Playbook 1 — “Bot paused”
+1.​ Check reason code (WS? model drift? recon mismatch?)
+2.​ Run desk status
+3.​ If WS: wait for stability
+
+4.​ If model drift: pin provider or fix rate limit, then resume
+5.​ If recon mismatch: run ledger rebuild, confirm stable, then resume
+
+Playbook 2 — “Bot killed”
+1.​ Do not resume immediately
+2.​ Read the kill snapshot
+3.​ Identify the failure class:
+○​ rollback loss
+○​ recon mismatch
+○​ repeated circuit breakers
+4.​ Fix root cause
+5.​ Run replay backtest on recent bundles
+6.​ Only then reset kill and resume
+
+Playbook 3 — “Profit but capital locked”
+1.​ Check locked capital %
+2.​ If near cap, enable DRAIN_MODE:
+○​ stop new positions
+○​ only manage/close as needed
+3.​ Consider raising tier only after metrics qualify
+
+14.12 Operating cadence (what you do daily/weekly)
+Daily (5 minutes)
+●​
+●​
+●​
+●​
+●​
+
+check dashboard panels
+confirm recon OK
+confirm drift events = 0
+check disk space
+review daily PnL + rollback log
+
+Weekly (30 minutes)
+●​
+●​
+●​
+●​
+
+replay last 7 days evidence (Module 10)
+review top markets by contribution
+adjust selector thresholds carefully
+review incident log
+
+14.13 Module 14 acceptance criteria
+Module 14 is complete when:
+1.​ You have deterministic directory layout and configs
+2.​ You have one-command ops (up/down/status/pause/resume/kill)
+3.​ Restarts are safe (pause → cancel → flush → restart → verify → resume)
+4.​ Upgrades include replay validation and rollback
+5.​ Failure drills exist and expected behaviors are defined
+6.​ Incident playbooks exist for paused/killed states
+
+Module 15 — Security + Compliance
+Key hygiene • Least privilege • Tool allowlists • Secrets rotation • Auditability • Fail-closed
+posture​
+(vUltraMax • ultra granular • max detail)
+This module locks the system so it can’t accidentally become unsafe, leak keys, or keep trading
+when it shouldn’t. It also creates an audit trail so you can prove what happened.
+Core doctrine: “If the system is uncertain, it stops.”​
+Security goal: minimize the blast radius of any single failure.
+
+15.1 Newbie mental model
+Security for a trading bot is mostly:
+1.​ Protect the keys (wallet and API creds)
+2.​ Restrict what the bot is allowed to do
+3.​ Log everything important
+4.​ Stop trading when anything looks wrong
+
+15.2 Threat model (what we’re defending against)
+15.2.1 Realistic threats
+
+●​
+●​
+●​
+●​
+●​
+●​
+●​
+●​
+●​
+
+Leaked Polymarket wallet private key / proxy signer key
+Leaked Polymarket API credentials (apiKey/secret/passphrase)
+Leaked OpenClaw gateway token (remote control compromise)
+Provider keys leaked (LLM API keys)
+Bot executes unintended shell commands / file deletions
+Bot trades outside whitelist or past risk limits
+Model drift changes behavior silently
+Ledger mismatch leads to bad sizing
+Evidence store tampering (loss of truth)
+
+15.2.2 What we assume
+●​ You control the VM
+●​ You use private networking for access (Tailscale/SSH tunnel)
+●​ You accept that cloud hosts can be compromised and we must minimize damage
+
+15.3 Key hierarchy (what secrets exist, and how they’re
+stored)
+15.3.1 Secret inventory (canonical)
+A) Polymarket trading identity
+●​ PRIVATE_KEY (signer)
+●​ Derived API creds: apiKey, secret, passphrase
+B) OpenClaw control plane
+●​ OPENCLAW_GATEWAY_TOKEN (controls everything)
+C) LLM providers
+●​ OpenAI/Codex key
+●​ Gemini Pro 3 key
+●​ Claude Opus key
+
+15.3.2 Storage rules (non-negotiable)
+Rule 1: No secrets in the repo
+●​ Never commit .env, auth files, or JSON credentials.
+
+Rule 2: Per-agent secrets isolation​
+OpenClaw stores auth profiles per agent under:
+●​ ~/.openclaw/agents/<agentId>/agent/auth-profiles.json​
+So each agent has its own “provider auth compartment.”​
+(We already mapped agentDirs in Module 3.)
+Rule 3: Separate OS user​
+Run services under a dedicated user: latchmarket.
+●​ This user owns /srv/polyclaw-desk
+●​ This user owns /srv/.openclaw
+●​ No root runtime unless necessary
+Rule 4: Strict file permissions
+●​ Secrets files: chmod 600
+●​ Directories with secrets: chmod 700
+
+15.4 Least privilege: capabilities by component
+15.4.1 OS-level privilege
+latchmarket user can:
+●​
+●​
+●​
+●​
+
+read bot code
+write evidence/ledger/backtest outputs
+read its own secrets
+open outbound HTTPS connections (Polymarket + providers)
+
+latchmarket user cannot:
+●​
+●​
+●​
+●​
+
+sudo
+install packages (unless you explicitly permit)
+access other users’ files
+bind to privileged ports
+
+15.4.2 Network-level privilege
+Outbound allowlist only
+●​ Polymarket CLOB host
+
+●​ Polymarket Gamma host
+●​ LLM provider endpoints
+●​ (optional) S3 endpoint if used
+Inbound minimized
+●​ Gateway bound to loopback
+●​ Remote access through private overlay
+
+15.4.3 Application-level privilege (the big one)
+We enforce “least privilege” inside the bot:
+●​
+●​
+●​
+●​
+●​
+●​
+
+DATA can ingest only
+EDGE can compute only
+EXEC can place/cancel orders only
+RISK can pause/kill only
+LEDGER writes accounting only
+OBS writes evidence + alerts only
+
+No agent should have both “place orders” and “change limits.”
+
+15.5 OpenClaw tool allowlists (deny-first, fail-closed)
+15.5.1 Why tools are dangerous
+OpenClaw tools can include:
+●​
+●​
+●​
+●​
+
+exec / shell access
+file write/edit
+session spawn/send
+HTTP invoke surfaces​
+If unrestricted, the bot could delete files or exfiltrate secrets.
+
+15.5.2 Canonical tool policy stance
+●​ deny-by-default for every agent
+●​ allow only what is required for that agent’s job
+Chief (DESK-CHIEF)
+Allowed:
+
+●​ session control (send/pause/resume/kill)
+●​ read-only status
+●​ limited file read (config read)​
+Denied:
+●​ exec
+●​ file write outside safe directories
+●​ any secret read tool
+DATA
+Allowed:
+●​ read market data
+●​ write evidence ticks/snapshots (to evidence dir only)​
+Denied:
+●​ exec
+●​ session tools
+●​ arbitrary file write
+EDGE
+Allowed:
+●​ read MarketState
+●​ write candidate outputs (to evidence)​
+Denied:
+●​ exec
+●​ orders
+●​ session tools
+EXEC (most sensitive)
+Allowed:
+●​ call Polymarket adapter code paths (in-process)
+●​ write execution attempt logs​
+Denied:
+●​ session tools
+●​ exec
+●​ editing configs
+RISK
+Allowed:
+●​ pause/kill decisions
+
+●​ read ledger state​
+Denied:
+●​ orders
+●​ exec
+LEDGER / OBS / BACKTEST
+Allowed:
+●​ file write to their directories​
+Denied:
+●​ exec
+●​ orders
+●​ session tools
+
+15.5.3 “No shell” posture
+We do not rely on shell=True or arbitrary command execution. Any system interaction must
+be via allowlisted routines.
+
+15.6 Gateway security posture
+15.6.1 Token auth only
+Gateway uses token auth. Treat this token like root access to the bot.
+Rules
+●​ token is long and random
+●​ rotate if suspected exposure
+●​ never paste in chat logs or screenshots
+
+15.6.2 Bind loopback
+Gateway binds to loopback; remote access happens via private tunnel. This reduces public
+attack surface.
+
+15.6.3 Minimal hooks
+Hooks are only for:
+●​ STATUS
+●​ PAUSE
+
+●​ RESUME
+●​ KILL​
+No arbitrary “run commands” hook.
+Hooks must:
+●​ require token or restricted identity
+●​ log every call as an ops event
+
+15.7 Secrets rotation (how we rotate without breaking)
+15.7.1 Rotation events
+Rotate when:
+●​
+●​
+●​
+●​
+
+key leaked suspicion
+provider keys compromised
+gateway token exposed
+Polymarket API creds invalid/overused
+
+15.7.2 Rotation procedure (canonical)
+1.​ PAUSE
+2.​ cancel open orders
+3.​ confirm reconciliation OK
+4.​ rotate one secret class at a time
+5.​ restart only the affected service/agent
+6.​ run smoke test (read-only)
+7.​ resume trading
+
+15.7.3 What must be re-derived
+Polymarket API creds are derived via:
+●​ create_or_derive_api_key()​
+If key rotation changes the signer, re-derive.
+
+15.8 Audit trails (evidence-grade accountability)
+
+15.8.1 What we must log for audit
+Every one of these creates an audit event:
+●​
+●​
+●​
+●​
+●​
+●​
+●​
+●​
+
+Any mode change (ARMED/PAUSED/KILLED)
+Any risk limit change (tier/caps)
+Any trade execution attempt
+Any rollback attempt
+Any reconciliation mismatch and auto-heal
+Any model/provider change (Model Drift Guard)
+Any secret rotation or auth failure
+Any hook invocation
+
+15.8.2 Audit log format
+Append-only NDJSON file:
+●​ data/audit/audit.ndjson
+Each entry includes:
+●​ ts
+●​ actor (agentId or operator)
+●​ action
+●​ trace_id / run_id
+●​ before / after (for config changes)
+●​ result
+
+15.8.3 Evidence bundle linking
+Every audit event should link to the relevant evidence bundle run_id so you can reconstruct
+truth.
+
+15.9 Compliance posture (what we are and are not doing)
+15.9.1 What we do
+●​
+●​
+●​
+●​
+
+Standard market participation via official APIs
+Risk controls to prevent accidental harm
+Logging and recordkeeping
+Conservative behavior under uncertainty
+
+15.9.2 What we do not do
+●​
+●​
+●​
+●​
+
+Market manipulation
+Front-running
+Exploit attempts against API/services
+Anything that violates platform ToS
+
+15.9.3 Operator responsibility
+You remain responsible for:
+●​ jurisdictional legality
+●​ tax reporting
+●​ adhering to Polymarket rules and ToS
+(We keep the system clean and auditable.)
+
+15.10 “Fail-Closed” rules (the bot stops when uncertain)
+Trigger → Stop reason
+●​
+●​
+●​
+●​
+●​
+●​
+●​
+
+WS health degraded → PAUSE
+Model drift while ARMED → PAUSE
+Reconciliation mismatch → PAUSE
+Fee model unknown on marginal trades → BLOCK trade
+Rollback loss > cap → KILL
+Repeated CB trips → KILL
+Missing/ambiguous resolution rules for sensitive categories → MONITOR only
+
+This makes the system safe-by-default.
+
+15.11 Module 15 acceptance criteria
+Module 15 is complete when:
+1.​ Secrets are isolated, not in repo, strict perms
+2.​ Services run under least-privileged user
+3.​ Network exposure minimized (loopback gateway + private access)
+4.​ Tool policies are deny-first and scoped per agent role
+5.​ Rotation runbook exists and is safe
+
+6.​ Audit log exists and links to evidence bundles
+7.​ Fail-closed triggers are explicitly enforced
+
+Module 16 — Go-Live Checklist + First 72
+Hours Operating Procedure
+Turn-the-key playbook • $100 launch • Monitor • Adjust • Scale tiers safely​
+(vUltraMax • ultra granular • ultra clear)
+This is the final operator manual. If you follow this exactly, you get a controlled, auditable launch
+with minimal chance of “mystery losses.”
+
+16.1 Go-Live principles (non-negotiable)
+1.​ Start in Tier 0 (Test mode).
+2.​ Trade only Tier-1 parity on the Anchor + Dynamic (max 10 markets) list.
+3.​ Tier-2A and Tier-2B are monitor-only until replay validation passes.
+4.​ Fail-closed always: WS issues, model drift, recon mismatch → pause immediately.
+5.​ Evidence Bundles must be written for every meaningful event.
+
+16.2 One-time preflight checklist (do this once)
+A) Infrastructure & runtime
+●​
+●​
+●​
+●​
+●​
+●​
+
+VM running and reachable via your private tunnel (Tailscale/SSH).
+Disk space check: enough for evidence (start with 40GB+).
+Time sync good (NTP on) to avoid timestamp chaos.
+OpenClaw Gateway is running under Node runtime (not Bun).
+Gateway bound to loopback and protected by token auth.
+desk status returns health summary (mode + WS + ledger + model).
+
+B) Secrets & permissions
+●​ No secrets in repo (verify git status does not include .env).
+
+●​ Secrets files are chmod 600 and owned by service user.
+●​ OpenClaw per-agent auth-profiles.json populated for:
+○​ Codex (primary)
+○​ Gemini Pro 3 (fallback)
+○​ Opus (fallback)
+●​ Polymarket signer key stored securely.
+●​ Polymarket API creds derivation flow validated (derive + init client).
+
+C) Tooling safety
+●​
+●​
+●​
+●​
+●​
+
+Deny-first tool policies applied per agent.
+Only Chief can arm/disarm.
+EXEC can place/cancel orders but cannot change risk limits.
+RISK can pause/kill but cannot place orders.
+Hooks allowlisted only (STATUS/PAUSE/RESUME/KILL).
+
+D) Ledger & evidence
+●​
+●​
+●​
+●​
+
+Ledger directories exist and are writable.
+Evidence bundle path exists and is writable.
+Reconciliation job can run (even if it finds “no trades yet”).
+Backtest harness can replay a bundle (smoke replay on an empty/no-trade bundle is
+fine).
+
+16.3 Initial bankroll setup ($100)
+Deposit runbook (minimal risk)
+●​ Deposit small test amount first (e.g., $5) → confirm credited.
+●​ Deposit remaining to reach $100 USDC.e total.
+●​ Confirm bankroll_free reports ~$100.
+Hard rule: Do not arm trading until your balance is confirmed and stable.
+
+16.4 Go-Live configuration (Tier 0 canonical)
+Tier 0 (Test) parameters (must match Modules 6–8)
+●​ tier = T0
+
+●​ max_per_trade_pct = 10%
+●​ max_per_trade_cap = $10
+●​ budget_leg = $5
+●​ min_leg_budget = $2
+●​ max_locked_pct = 60%
+●​ max_locked_cap = $60
+●​ max_open_markets = 5
+●​ daily_soft_stop = -1.5%
+●​ daily_hard_stop = -3%
+●​ rollback_loss_cap = $0.25
+●​ max_retries = 1
+
+Market selection policy (Anchor + Dynamic)
+●​ anchors = 6 (including live sports slots + BTC short-interval + macro anchors)
+●​ dynamic_slots = 4
+●​ max_total_markets = 10
+●​ selector_refresh = 60s
+●​ ADD_CONFIRM_N = 3
+●​ MIN_STAY = 30m
+●​ DROP_CONFIRM_N = 2
+
+Tier toggles
+●​ tier1_trade_enabled = true
+●​ tier2a_trade_enabled = false (monitor-only)
+●​ tier2b_trade_enabled = false (monitor-only)
+
+Execution defaults
+●​ Batch submit when possible (always).
+●​ Dual-buy parity uses FOK legs.
+●​ Rollback uses FAK with loss cap enforcement.
+
+Model Drift Guard
+●​ If EXEC model/provider changes while ARMED → PAUSE immediately.
+
+16.5 “Dry Run” (no-money trading rehearsal)
+
+Do this before arming trading:
+
+Dry run steps
+1.​ Set mode = PAUSED (not armed).
+2.​ Run the bot loop for 10 minutes:
+○​ DATA ingests
+○​ EDGE emits candidates
+○​ RISK evaluates
+○​ EXEC does NOT submit (sim mode or blocked by pause)
+3.​ Confirm:
+○​ WS stable
+○​ selector stable ≤10 markets
+○​ candidate emission nonzero (or explainable)
+○​ evidence bundles written
+○​ no errors escalating
+Pass criteria
+●​
+●​
+●​
+●​
+
+No circuit breakers triggered.
+No reconciliation mismatch.
+No model drift events.
+Evidence bundles contain ticks + candidates + risk decisions.
+
+If dry run fails, fix before go-live.
+
+16.6 Arm trading (turn the key)
+Arming checklist (must all be true)
+●​
+●​
+●​
+●​
+●​
+
+WS connected and lag within limits
+Reconciliation status = OK
+Model stable (no drift event last 10 minutes)
+Bankroll_free ≈ $100
+Locked capital < $20 (start clean)
+
+Arm sequence (exact)
+1.​ desk pause (ensure clean state)
+2.​ Cancel any open orders (should be zero)
+3.​ desk resume into ARMED
+4.​ Start with 1-market live test window (first 15 minutes):
+
+○​ restrict trading to 1–2 markets (highest liquidity)
+○​ max per trade still $10
+5.​ Expand back to full 10-market set if stable
+
+16.7 First 72 hours operating procedure (hour-by-hour)
+First 2 hours — “Stability over profit”
+Goal: prove the system behaves safely.
+Monitor every 10 minutes:
+●​
+●​
+●​
+●​
+●​
+●​
+
+bot mode (ARMED vs PAUSED)
+WS lag/disconnects
+reject rate
+rollback events (should be rare)
+reconciliation status
+model/provider stability
+
+Rules:
+●​ If any rollback loss > $0.25 → KILL
+●​ If model drift → PAUSE and investigate
+●​ If recon mismatch → PAUSE and rebuild ledger
+Expected outcomes:
+●​ Some trades may not execute (FOK fails) — that’s okay.
+●​ We prioritize “no one-leg exposure” over fill rate.
+
+Hours 2–12 — “Tune thresholds only if necessary”
+Goal: ensure we’re not overtrading noise.
+Check:
+●​
+●​
+●​
+●​
+
+candidate count vs execution count
+average edge_net
+fee unknown flags
+slippage estimates
+
+Allowed adjustments (small only):
+
+●​ edge minimum threshold up/down by $0.05
+●​ market whitelist tightening
+●​ slippage cap tweaks
+Not allowed yet:
+●​ increasing max_per_trade cap
+●​ enabling Tier-2A trades
+●​ expanding markets >10
+
+Hours 12–24 — “Prove profitability in replay”
+Goal: validate we’re not accidentally profitable due to luck.
+Actions:
+●​ run backtest replay on today’s evidence bundles (Module 10)
+●​ compare:
+○​ predicted vs actual execution quality
+○​ slippage model accuracy
+○​ fee model accuracy
+If replay looks worse than live:
+●​ your sim assumptions are too optimistic
+●​ adjust sim and thresholds
+
+Day 2 (24–48h) — “Market contribution and pruning”
+Goal: focus on markets that actually fill and profit.
+Actions:
+●​ rank markets by:
+○​ net PnL contribution
+○​ rollback rate
+○​ fill rate
+●​ disable the worst 2 markets (monitor-only)
+●​ keep best 6–8
+If sports live markets dominate, accept it.
+
+Day 3 (48–72h) — “Tier readiness evaluation”
+Goal: decide if you can safely move from Tier 0.
+
+Run the Tier Upgrade Gate (below). If pass, you may move to Tier 1.
+
+16.8 Tier Upgrade Gate (T0 → T1)
+You do not upgrade because you “feel good.” You upgrade because metrics prove stability.
+
+Requirements (must all be true)
+●​
+●​
+●​
+●​
+●​
+●​
+●​
+
+At least 50 trade attempts logged (including FOK fails)
+Rollback rate < 5%
+Total rollback loss across 72h < $1
+Reconciliation mismatches = 0
+Model drift events while ARMED = 0
+Reject rate stable (<30% rolling)
+Evidence bundles complete (no missing artifacts)
+
+If pass → Tier 1 proposal
+Tier 1 changes:
+●​ increase max_per_trade_cap from $10 → $25
+●​ reduce per-trade percent from 10% → 7% (safer scaling)
+●​ keep locked cap percent similar but raise cap appropriately
+Still keep Tier-2 trading disabled until separate validation passes.
+
+16.9 When to enable Tier-2A / Tier-2B trading (not in first
+72h)
+Tier-2A trading enablement gate
+●​
+●​
+●​
+●​
+●​
+
+20+ evidence bundles replayed
+relationship confidence stable
+false-positive rate low
+net PnL positive in sim with realistic slippage/latency
+then enable Tier-2A trades with strict caps (e.g., $5/day)
+
+Tier-2B trading enablement gate
+
+●​
+●​
+●​
+●​
+
+Tier-2B plans consistently executable in replay
+no multi-leg fill chaos
+rollback losses remain tiny
+then enable in monitor-first and later tiny live caps
+
+16.10 Incident playbooks (first 72h focus)
+If bot pauses
+1.​ Read pause reason code
+2.​ If WS: wait for stable connection, then resume
+3.​ If model drift: fix provider rate limits or pin model, then resume
+4.​ If recon mismatch: run ledger rebuild, verify OK twice, then resume
+
+If bot kills
+1.​ Do not restart immediately
+2.​ Read kill snapshot
+3.​ Identify root cause (rollback loss, recon mismatch, repeated CB trips)
+4.​ Run replay backtest on last bundles
+5.​ Apply fix + redeploy
+6.​ Resume only after stability checks pass
+
+16.11 “What good looks like” (realistic expectations)
+With $100 and FOK parity sets:
+●​ Many candidates won’t fill (that’s expected)
+●​ Profit comes from rare dislocations + clean fills
+●​ Your best early outcome is:
+○​ stable ops
+○​ near-zero rollback losses
+○​ slowly increasing bankroll
+If you see frequent rollbacks or unexplained losses, you are not ready to scale.
+
+16.12 Module 16 acceptance criteria
+
+Module 16 is complete when you have:
+1.​ One-time preflight checklist
+2.​ $100 deposit procedure
+3.​ Tier 0 locked configuration
+4.​ Dry-run procedure
+5.​ Arming procedure
+6.​ 72-hour operating schedule
+7.​ Tier upgrade gate with objective metrics
+8.​ Tier-2 enablement gates
+9.​ Incident playbooks for pause/kill
+​
+DONE
+
+

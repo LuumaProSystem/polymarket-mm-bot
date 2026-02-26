@@ -18,6 +18,8 @@ const ClobAdapter = require('../exec/clobAdapter');
 const ledgerStore = require('../ledger/ledgerStore');
 const ledgerIngest = require('../ledger/ledgerIngest');
 const LiveFillAdapter = require('../ledger/liveFillAdapter');
+// Module 13: Monitoring + Kill Switch + Circuit Breaker
+const { Monitoring } = require('./monitoring');
 
 const EVIDENCE_DIR = path.join(__dirname, '..', '..', 'evidence');
 
@@ -303,6 +305,11 @@ class MakerLane {
     // Module 9: Ledger/PnL initialization
     this.ledgerStore = ledgerStore;
     this.ledgerIngest = ledgerIngest;
+    
+    // Module 13: Monitoring + Kill Switch + Circuit Breaker
+    this.monitoring = new Monitoring();
+    this.monitoring.setEvidencePath(this.evidencePath);
+    console.log('[Module13] Monitoring initialized');
   }
   
   async start() {
@@ -322,7 +329,7 @@ class MakerLane {
     }
     fs.mkdirSync(this.evidencePath, { recursive: true });
     
-    // Day 3: Run Configuration Capture
+    // Day 3: Run Configuration Capture (updated for Module 13)
     try {
       const commitHash = this.getCommitHash();
       const runConfig = {
@@ -330,6 +337,12 @@ class MakerLane {
         LIVE_MODE: process.env.LIVE_MODE === 'true',
         DRY_SIGN: process.env.DRY_SIGN === 'true',
         TEST_MISMATCH: process.env.TEST_MISMATCH === 'true',
+        // Module 13: Monitoring config
+        KILL_SWITCH: process.env.KILL_SWITCH === 'true',
+        KILL_SWITCH_REASON: process.env.KILL_SWITCH_REASON || null,
+        CIRCUIT_BREAKER_THRESHOLD: parseInt(process.env.CIRCUIT_BREAKER_THRESHOLD) || 3,
+        CIRCUIT_BREAKER_RECON_WEIGHT: parseInt(process.env.CIRCUIT_BREAKER_RECON_WEIGHT) || 2,
+        CIRCUIT_BREAKER_SUBMIT_WEIGHT: parseInt(process.env.CIRCUIT_BREAKER_SUBMIT_WEIGHT) || 1,
         commit_hash: commitHash,
         timestamp: new Date().toISOString(),
         strategy_name: 'MakerLane_v2',
@@ -340,9 +353,9 @@ class MakerLane {
         path.join(this.evidencePath, 'run_config.json'),
         JSON.stringify(runConfig, null, 2)
       );
-      console.log('[Day3] Run config saved:', JSON.stringify(runConfig));
+      console.log('[Day3+Module13] Run config saved:', JSON.stringify(runConfig));
     } catch (err) {
-      console.error('[Day3] ERROR saving run config:', err.message);
+      console.error('[Day3+Module13] ERROR saving run config:', err.message);
     }
     
     // Module 9: Initialize ledger store
@@ -404,6 +417,8 @@ class MakerLane {
       console.log('🔌 WS Disconnected');
       this.metrics.recordWsDisconnect();
       this.riskEngine.recordWsDisconnect();
+      // Module 13: Record WS disconnect for circuit breaker
+      this.monitoring.recordWsDisconnect();
       // Reconnect after 5s
       setTimeout(() => this.connectWS(), 5000);
     });
@@ -492,6 +507,16 @@ class MakerLane {
     const cycleId = `cycle_${this.loopCount}`;
     const cyclePath = path.join(this.evidencePath, cycleId);
     fs.mkdirSync(cyclePath, { recursive: true });
+    
+    // Module 13: Pre-loop monitoring check (Kill Switch > Circuit Breaker)
+    const preLoopCheck = this.monitoring.checkSubmission();
+    if (!preLoopCheck.allowed) {
+      console.warn(`[Module13] ⛔ LOOP BLOCKED by ${preLoopCheck.blocked_source}: ${preLoopCheck.reason}`);
+      
+      // Write monitoring status even for blocked loop
+      this.monitoring.writeMonitoringStatus(cycleId);
+      return;
+    }
     
     // Module 9: Update ledger store with current cycle ID
     this.ledgerStore.setCycleId(cycleId);
@@ -737,12 +762,45 @@ class MakerLane {
     this._writeRateLimitEvidence(cyclePath, cycleId);
     this._writeTimingEvidence(cyclePath, cycleId, loopStartTime);
     
+    // Module 13: Check Kill Switch and Circuit Breaker BEFORE reconciliation
+    // Execution hierarchy: Kill Switch > Circuit Breaker > Reconciliation
+    const monitoringCheck = this.monitoring.checkSubmission();
+    if (!monitoringCheck.allowed) {
+      console.warn(`[Module13] ⛔ SUBMIT BLOCKED by ${monitoringCheck.blocked_source}: ${monitoringCheck.reason}`);
+      
+      // Record failure
+      if (monitoringCheck.blocked_source === 'KILL_SWITCH') {
+        this.monitoring.recordError('KILL_SWITCH_BLOCK');
+      } else if (monitoringCheck.blocked_source === 'CIRCUIT_BREAKER') {
+        this.monitoring.recordSubmitFailure('CIRCUIT_BREAKER_BLOCK');
+      }
+      
+      // Write blocked submit result with monitoring info
+      const blockedPath = path.join(cyclePath, 'submit_result.json');
+      fs.writeFileSync(blockedPath, JSON.stringify({
+        timestamp: new Date().toISOString(),
+        cycleId,
+        blocked: true,
+        blocked_source: monitoringCheck.blocked_source,
+        blocked_reason: monitoringCheck.reason,
+        orders_submitted: 0,
+        monitoring_state: this.monitoring.getStatus()
+      }, null, 2));
+      
+      // Write monitoring status
+      this.monitoring.writeMonitoringStatus(cycleId);
+      return; // Exit early - do not submit
+    }
+    
     // Reconciliation - fail-closed: if reconciliation returns false (trading paused), skip submit
     const reconciliationOk = await this.reconciliation();
     if (!reconciliationOk) {
       console.warn('[MakerLane] ⛔ SUBMIT BLOCKED - Reconciliation failed (fail-closed)');
+      
+      // Module 13: Record reconciliation failure
+      this.monitoring.recordReconciliationFailure('RECON_MISMATCH');
+      
       // Write blocked submit result
-      const fs = require('fs');
       const blockedPath = path.join(cyclePath, 'submit_result.json');
       fs.writeFileSync(blockedPath, JSON.stringify({
         timestamp: new Date().toISOString(),
@@ -750,10 +808,22 @@ class MakerLane {
         blocked: true,
         blocked_source: 'RECON_MISMATCH_FAIL_CLOSED',
         blocked_reason: 'Reconciliation mismatch detected - trading paused',
-        orders_submitted: 0
+        orders_submitted: 0,
+        monitoring_state: this.monitoring.getStatus()
       }, null, 2));
+      
+      // Write monitoring status
+      this.monitoring.writeMonitoringStatus(cycleId);
       return; // Exit early - do not submit
+    } else {
+      // Module 13: Record reconciliation success
+      this.monitoring.recordSuccess();
     }
+    
+    // Module 13: Record latency and write monitoring status
+    const loopEndTime = Date.now();
+    this.monitoring.recordLatency(loopEndTime - loopStartTime);
+    this.monitoring.writeMonitoringStatus(cycleId);
     
     console.log(`🔄 Cycle ${cycleId}: ${quoteIntents.length} quotes, ${allowedQuotes.length} allowed, ${ordersSubmitted.length} submitted`);
   }
