@@ -20,6 +20,8 @@ const ledgerIngest = require('../ledger/ledgerIngest');
 const LiveFillAdapter = require('../ledger/liveFillAdapter');
 // Module 13: Monitoring + Kill Switch + Circuit Breaker
 const { Monitoring } = require('./monitoring');
+// Module 14: Persistent Operator State
+const { getBotState, getBlockedSource, tripCircuitBreaker, clearCircuitBreaker } = require('../ops/botStateStore');
 
 const EVIDENCE_DIR = path.join(__dirname, '..', '..', 'evidence');
 
@@ -510,11 +512,46 @@ class MakerLane {
     
     // Module 13: Pre-loop monitoring check (Kill Switch > Circuit Breaker)
     const preLoopCheck = this.monitoring.checkSubmission();
-    if (!preLoopCheck.allowed) {
-      console.warn(`[Module13] ⛔ LOOP BLOCKED by ${preLoopCheck.blocked_source}: ${preLoopCheck.reason}`);
-      
-      // Write monitoring status even for blocked loop
-      this.monitoring.writeMonitoringStatus(cycleId);
+    
+    // Module 14: Check persistent bot_state (takes precedence over monitoring)
+    const botState = getBotState();
+    const botBlock = getBlockedSource();
+    
+    // Determine final blocked status: use bot_state if blocked, else monitoring
+    let finalBlocked = false;
+    let finalBlockedSource = null;
+    let finalUnderlying = null;
+    
+    // Bot state blocking takes highest precedence
+    if (botBlock.blocked) {
+      finalBlocked = true;
+      finalBlockedSource = botBlock.source;
+      finalUnderlying = botBlock.underlying;
+      console.warn(`[Module14] ⛔ LOOP BLOCKED by ${finalBlockedSource}: ${finalUnderlying}`);
+    } else if (!preLoopCheck.allowed) {
+      // Fall back to monitoring block
+      finalBlocked = true;
+      finalBlockedSource = preLoopCheck.blocked_source;
+      finalUnderlying = preLoopCheck.reason;
+      console.warn(`[Module13] ⛔ LOOP BLOCKED by ${finalBlockedSource}: ${finalUnderlying}`);
+    }
+    
+    if (finalBlocked) {
+      // Write submit_result.json with blocked status
+      fs.writeFileSync(path.join(cyclePath, 'submit_result.json'), JSON.stringify({
+        timestamp: new Date().toISOString(),
+        cycleId,
+        mode: 'BLOCKED',
+        blocked_source: finalBlockedSource,
+        blocked_underlying: finalUnderlying,
+        bot_state: {
+          mode: botState.mode,
+          paused_reason: botState.paused_reason,
+          kill_reason: botState.kill_reason,
+          circuit_breaker: botState.circuit_breaker
+        },
+        reason: `Blocked by ${finalBlockedSource}`
+      }, null, 2));
       return;
     }
     
@@ -678,10 +715,22 @@ class MakerLane {
     
     // TASK 2: Write submit_result.json with attempted, blocked, blocked_reason (always write)
     const schedulerState = this.scheduler.getState();
+    const currentBotState = getBotState();
+    const currentBotBlock = getBlockedSource();
+    
     fs.writeFileSync(path.join(cyclePath, 'submit_result.json'), JSON.stringify({
       timestamp: new Date().toISOString(),
       cycleId,
+      mode: currentBotState.mode,
       simMode: this.clobAdapter.simMode,
+      blocked_source: currentBotBlock.blocked ? currentBotBlock.source : null,
+      blocked_underlying: currentBotBlock.blocked ? currentBotBlock.underlying : null,
+      bot_state: {
+        mode: currentBotState.mode,
+        paused_reason: currentBotState.paused_reason,
+        kill_reason: currentBotState.kill_reason,
+        circuit_breaker: currentBotState.circuit_breaker
+      },
       results: submitResults,
       scheduler: {
         queue_len: schedulerState.queue_len,
@@ -799,6 +848,11 @@ class MakerLane {
       
       // Module 13: Record reconciliation failure (may trip circuit breaker)
       this.monitoring.recordReconciliationFailure('RECON_MISMATCH');
+      
+      // Module 14: Sync CB state to bot_state if monitoring tripped
+      if (this.monitoring.state.circuit_breaker_state === 'TRIPPED') {
+        tripCircuitBreaker('RECON_MISMATCH');
+      }
       
       // Module 13: Determine final blocked_source with proper precedence
       // Priority: Kill Switch > Circuit Breaker > Reconciliation Fail-Closed
