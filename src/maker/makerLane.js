@@ -323,22 +323,27 @@ class MakerLane {
     fs.mkdirSync(this.evidencePath, { recursive: true });
     
     // Day 3: Run Configuration Capture
-    const runConfig = {
-      SIM_MODE: process.env.SIM_MODE === 'true',
-      LIVE_MODE: process.env.LIVE_MODE === 'true',
-      DRY_SIGN: process.env.DRY_SIGN === 'true',
-      TEST_MISMATCH: process.env.TEST_MISMATCH === 'true',
-      commit_hash: this.getCommitHash(),
-      timestamp: new Date().toISOString(),
-      strategy_name: 'MakerLane_v2',
-      truth_source_selected: process.env.LIVE_MODE === 'true' ? 'LIVE' : 'SIM'
-    };
-    
-    fs.writeFileSync(
-      path.join(this.evidencePath, 'run_config.json'),
-      JSON.stringify(runConfig, null, 2)
-    );
-    console.log('[Day3] Run config saved:', runConfig);
+    try {
+      const commitHash = this.getCommitHash();
+      const runConfig = {
+        SIM_MODE: process.env.SIM_MODE === 'true',
+        LIVE_MODE: process.env.LIVE_MODE === 'true',
+        DRY_SIGN: process.env.DRY_SIGN === 'true',
+        TEST_MISMATCH: process.env.TEST_MISMATCH === 'true',
+        commit_hash: commitHash,
+        timestamp: new Date().toISOString(),
+        strategy_name: 'MakerLane_v2',
+        truth_source_selected: process.env.LIVE_MODE === 'true' ? 'LIVE' : 'SIM'
+      };
+      
+      fs.writeFileSync(
+        path.join(this.evidencePath, 'run_config.json'),
+        JSON.stringify(runConfig, null, 2)
+      );
+      console.log('[Day3] Run config saved:', JSON.stringify(runConfig));
+    } catch (err) {
+      console.error('[Day3] ERROR saving run config:', err.message);
+    }
     
     // Module 9: Initialize ledger store
     this.ledgerStore.initialize(this.evidencePath, 'cycle_0');
@@ -1440,7 +1445,9 @@ class MakerLane {
   getCommitHash() {
     try {
       const { execSync } = require('child_process');
-      return execSync('git rev-parse HEAD', { cwd: path.join(__dirname, '..', '..') })
+      // Use the workspace root (two levels up from src/maker/)
+      const repoRoot = path.join(__dirname, '..', '..');
+      return execSync('git rev-parse HEAD', { cwd: repoRoot })
         .toString()
         .trim();
     } catch (err) {
