@@ -154,9 +154,28 @@ async function main() {
     console.log('\n🔄 Running single cycle (--once mode)...');
     // Fix: Initialize evidence folder and set running for --once mode
     const fs = require('fs');
+    const path = require('path');
     if (!fs.existsSync(makerLane.evidencePath)) {
       fs.mkdirSync(makerLane.evidencePath, { recursive: true });
     }
+    
+    // Day 3: Run Configuration Capture (for --once mode)
+    const runConfig = {
+      SIM_MODE: process.env.SIM_MODE === 'true',
+      LIVE_MODE: process.env.LIVE_MODE === 'true',
+      DRY_SIGN: process.env.DRY_SIGN === 'true',
+      TEST_MISMATCH: process.env.TEST_MISMATCH === 'true',
+      commit_hash: 'local',
+      timestamp: new Date().toISOString(),
+      strategy_name: 'MakerLane_v2',
+      truth_source_selected: process.env.LIVE_MODE === 'true' ? 'LIVE' : 'SIM'
+    };
+    fs.writeFileSync(
+      path.join(makerLane.evidencePath, 'run_config.json'),
+      JSON.stringify(runConfig, null, 2)
+    );
+    console.log('[Day3] Run config saved');
+    
     makerLane.running = true;
     makerLane.loopCount = 0;
     try {
