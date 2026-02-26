@@ -207,7 +207,7 @@ class LedgerStore {
   }
 
   /**
-   * Run reconciliation check (per Module 9.7)
+   * Run reconciliation check (per Module 9.7 + Module 9C)
    * @param {Object} externalState - External state from Polymarket
    * @param {string} type - 'INCREMENTAL' or 'PERIODIC'
    * @returns {Object} Reconciliation result
@@ -218,11 +218,14 @@ class LedgerStore {
       cash_balance_usd: externalState.cashBalance || 100 // Default $100 bankroll
     };
     
+    const liveMode = process.env.LIVE_MODE === 'true';
+    const options = { liveMode };
+    
     let result;
     if (type === 'PERIODIC') {
-      result = reconcilePeriodic(ledgerState, externalState);
+      result = reconcilePeriodic(ledgerState, externalState, options);
     } else {
-      result = reconcileIncremental(ledgerState, externalState);
+      result = reconcileIncremental(ledgerState, externalState, options);
     }
     
     // Fail-closed: pause trading on mismatch

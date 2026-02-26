@@ -2,19 +2,37 @@
  * Reconciliation Engine
  * 
  * Per PDF Module 9.7 - Reconciliation (the "truth alignment" engine)
- * Fail-closed: pauses trading on any mismatch
+ * Per Module 9C - Truth Lock Enforcement
+ * Fail-closed: pauses trading on any P0 mismatch
+ * 
+ * Truth source behavior:
+ * - SIM_MODE: Compare internal ledger vs simulated expectations
+ * - LIVE_MODE: Compare internal ledger vs external Polymarket API
  */
 
 const fs = require('fs');
 const path = require('path');
 
 /**
+ * Determine truth source based on mode
+ * @param {boolean} liveMode - Whether LIVE_MODE is enabled
+ * @returns {string} 'SIM' or 'LIVE'
+ */
+function getTruthSource(liveMode) {
+  return liveMode ? 'LIVE' : 'SIM';
+}
+
+/**
  * Run incremental reconciliation after each trade
  * @param {Object} ledgerState - Current ledger state
  * @param {Object} externalState - State from Polymarket (balances, positions)
+ * @param {Object} options - Reconciliation options
  * @returns {Object} Reconciliation result
  */
-function reconcileIncremental(ledgerState, externalState) {
+function reconcileIncremental(ledgerState, externalState, options = {}) {
+  const liveMode = options.liveMode || process.env.LIVE_MODE === 'true';
+  const truthSource = getTruthSource(liveMode);
+  
   const mismatches = [];
   let severity = 'INFO';
   
@@ -61,7 +79,8 @@ function reconcileIncremental(ledgerState, externalState) {
       mismatch_reasons: mismatches,
       mismatch_severity: severity,
       action: 'PAUSE_TRADING',
-      timestamp: new Date().toISOString()
+      timestamp: new Date().toISOString(),
+      truth_source: truthSource
     };
   }
   
@@ -70,7 +89,8 @@ function reconcileIncremental(ledgerState, externalState) {
     mismatch_reasons: mismatches,
     mismatch_severity: severity,
     action,
-    timestamp: new Date().toISOString()
+    timestamp: new Date().toISOString(),
+    truth_source: truthSource
   };
 }
 
@@ -78,9 +98,13 @@ function reconcileIncremental(ledgerState, externalState) {
  * Run periodic full reconciliation
  * @param {Object} ledgerState - Current ledger state
  * @param {Object} externalState - Full external state from Polymarket
+ * @param {Object} options - Reconciliation options
  * @returns {Object} Reconciliation result
  */
-function reconcilePeriodic(ledgerState, externalState) {
+function reconcilePeriodic(ledgerState, externalState, options = {}) {
+  const liveMode = options.liveMode || process.env.LIVE_MODE === 'true';
+  const truthSource = getTruthSource(liveMode);
+  
   const mismatches = [];
   let severity = 'INFO';
   
@@ -133,7 +157,8 @@ function reconcilePeriodic(ledgerState, externalState) {
     mismatch_severity: severity,
     action: reconciled ? 'CONTINUE' : 'PAUSE_TRADING',
     timestamp: new Date().toISOString(),
-    type: 'PERIODIC'
+    type: 'PERIODIC',
+    truth_source: truthSource
   };
 }
 

@@ -17,6 +17,7 @@ const ClobAdapter = require('../exec/clobAdapter');
 // Module 9: Ledger/PnL imports
 const ledgerStore = require('../ledger/ledgerStore');
 const ledgerIngest = require('../ledger/ledgerIngest');
+const LiveFillAdapter = require('../ledger/liveFillAdapter');
 
 const EVIDENCE_DIR = path.join(__dirname, '..', '..', 'evidence');
 
@@ -210,6 +211,14 @@ class MakerLane {
     });
     console.log(`   SIM_MODE: ${this.clobAdapter.simMode}`);
     
+    // Module 9C: Live Fill Adapter (truth source pathway)
+    this.liveFillAdapter = new LiveFillAdapter({
+      liveMode: process.env.LIVE_MODE === 'true',
+      drySign: process.env.DRY_SIGN === 'true',
+      evidencePath: null // Will be set per-run
+    });
+    console.log(`   LIVE_MODE: ${this.liveFillAdapter.liveMode}`);
+    
     // Submit Scheduler (token-bucket rate limiter)
     this.scheduler = new SubmitScheduler({
       evidenceDir: null // Will be set per-run
@@ -270,6 +279,9 @@ class MakerLane {
     // Set scheduler evidence directory
     this.scheduler.evidenceDir = this.evidencePath;
     
+    // Module 9C: Set LiveFillAdapter evidence path
+    this.liveFillAdapter.evidencePath = this.evidencePath;
+    
     this.loopCount = 0;
     this.running = false;
     
@@ -309,6 +321,24 @@ class MakerLane {
       fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
     }
     fs.mkdirSync(this.evidencePath, { recursive: true });
+    
+    // Day 3: Run Configuration Capture
+    const runConfig = {
+      SIM_MODE: process.env.SIM_MODE === 'true',
+      LIVE_MODE: process.env.LIVE_MODE === 'true',
+      DRY_SIGN: process.env.DRY_SIGN === 'true',
+      TEST_MISMATCH: process.env.TEST_MISMATCH === 'true',
+      commit_hash: this.getCommitHash(),
+      timestamp: new Date().toISOString(),
+      strategy_name: 'MakerLane_v2',
+      truth_source_selected: process.env.LIVE_MODE === 'true' ? 'LIVE' : 'SIM'
+    };
+    
+    fs.writeFileSync(
+      path.join(this.evidencePath, 'run_config.json'),
+      JSON.stringify(runConfig, null, 2)
+    );
+    console.log('[Day3] Run config saved:', runConfig);
     
     // Module 9: Initialize ledger store
     this.ledgerStore.initialize(this.evidencePath, 'cycle_0');
@@ -730,15 +760,26 @@ class MakerLane {
     // Check for test mismatch mode (for deterministic fail-closed proof)
     const testMismatch = process.env.TEST_MISMATCH === 'true';
     
-    const externalState = {
-      cashBalance: testMismatch ? 99999 : 100, // Force mismatch if test mode
-      openOrders: [],
-      timestamp: new Date().toISOString(),
-      // Force position mismatch in test mode
-      positions: testMismatch ? [{ market_id: 'test_market', token_id: 'test_token', shares_total: 99999 }] : []
-    };
+    // Module 9C: Live Fill Ingestion (truth source pathway)
+    const cyclePath = path.join(this.evidencePath, this.loopCount > 0 ? `cycle_${this.loopCount}` : 'cycle_1');
+    await this.liveFillAdapter.run();
     
-    const reconResult = this.ledgerStore.reconcile(externalState, 'INCREMENTAL');
+    // Get external state from live fill adapter (truth source aware)
+    let externalState = this.liveFillAdapter.getExternalStateForReconciliation();
+    
+    // Override for test mismatch mode (deterministic fail-closed proof)
+    if (testMismatch) {
+      externalState = {
+        ...externalState,
+        cashBalance: 99999, // Force mismatch
+        positions: [{ market_id: 'test_market', token_id: 'test_token', shares_total: 99999 }],
+        note: 'TEST_MISMATCH mode - forcing reconciliation failure'
+      };
+    }
+    
+    const reconResult = this.ledgerStore.reconcile(externalState, 'INCREMENTAL', {
+      liveMode: this.liveFillAdapter.liveMode
+    });
     
     // Write reconciliation_result.json
     const reconPath = path.join(this.evidencePath, this.loopCount > 0 ? `cycle_${this.loopCount}` : 'cycle_1', 'reconciliation_result.json');
@@ -1390,6 +1431,22 @@ class MakerLane {
     // Module 9: Write ledger evidence per cycle
     this.ledgerStore.setCycleId(cycleId);
     this.ledgerStore.writeEvidence(cyclePath);
+  }
+  
+  /**
+   * Get current git commit hash
+   * @returns {string} Commit hash or 'unknown'
+   */
+  getCommitHash() {
+    try {
+      const { execSync } = require('child_process');
+      return execSync('git rev-parse HEAD', { cwd: path.join(__dirname, '..', '..') })
+        .toString()
+        .trim();
+    } catch (err) {
+      console.warn('[Day3] Could not get commit hash:', err.message);
+      return 'unknown';
+    }
   }
 }
 
